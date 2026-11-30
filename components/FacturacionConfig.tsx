@@ -462,6 +462,14 @@ export const FacturacionConfig: React.FC<{ onCerrar: () => void; nitEmpresa?: st
     if (v === false || /^no|noelectr|none|false/i.test(String(v))) return 'no electrónica';
     return v === true || /electr/i.test(String(v)) ? 'electrónica' : '';
   };
+  // Banderas del comprobante FV junto a su nombre. «Inactivo» y «terceros
+  // por ítem» solo si Siigo los devolvió (active / customer_by_item); los
+  // catálogos viejos no los traen y ahí no se afirma nada.
+  const banderasDoc = (d: any): string => [
+    electronicaTxt(d),
+    d?.active === false ? 'inactivo' : '',
+    typeof d?.customer_by_item === 'boolean' ? `terceros por ítem: ${d.customer_by_item ? 'sí' : 'no'}` : '',
+  ].filter(Boolean).join(' · ');
   const docFV = (cat?.documentos ?? []).find((d: any) => String(d.id) === String(form.document_id)) ?? null;
   const nombreProducto = (code: string) => { const p = (cat?.productos ?? []).find((x: any) => x.code === code); return p ? p.name : code; };
   // "Sin IVA" sale del catálogo que se trajo de Siigo, no de Siigo en vivo.
@@ -1115,12 +1123,21 @@ export const FacturacionConfig: React.FC<{ onCerrar: () => void; nitEmpresa?: st
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
                           <div>
                             <Campo rot="TIPO DE COMPROBANTE (FV)" ayuda={cat.fuentes?.documentos?.motivo ?? undefined}>
-                              {select('document_id', (cat.documentos ?? []).map((d: any) => ({ v: d.id, t: `${d.code ? d.code + ' · ' : ''}${d.name}${electronicaTxt(d) ? ` · ${electronicaTxt(d)}` : ''}` })), 'Siigo no devolvió tipos de factura')}
+                              {select('document_id', (cat.documentos ?? []).map((d: any) => ({ v: d.id, t: `${d.code ? d.code + ' · ' : ''}${d.name}${banderasDoc(d) ? ` · ${banderasDoc(d)}` : ''}` })), 'Siigo no devolvió tipos de factura')}
                             </Campo>
                             {/* Con «Enviar a la DIAN» encendido, Siigo rechaza un
                                 comprobante que no es de factura electrónica
                                 (document_settings · stamp.send). */}
                             {form.stamp && electronicaTxt(docFV) === 'no electrónica' && <p style={{ fontSize: 11.5, color: C.ambar, margin: '6px 0 0', lineHeight: 1.5 }}>Este comprobante no es de factura electrónica en tu Siigo: con «Enviar la factura a la DIAN» encendido, Siigo la rechaza. Elige el comprobante de factura electrónica.</p>}
+                            {docFV?.active === false && <p style={{ fontSize: 11.5, color: C.ambar, margin: '6px 0 0', lineHeight: 1.5 }}>Este comprobante está inactivo en tu Siigo: no se puede facturar con él. Actívalo en Siigo Nube o elige otro.</p>}
+                            {/* Mandato (PSP / Comisión): la línea de ingresos para
+                                terceros va a nombre de quien recibió la plata
+                                (items[].customer). Un comprobante sin «Manejar
+                                terceros por ítem» hace que Siigo responda
+                                document_settings · stamp.send. Si el catálogo no
+                                trae el dato, solo se sugiere revisarlo. */}
+                            {mandato && docFV && docFV.customer_by_item === false && <p style={{ fontSize: 11.5, color: C.ambar, margin: '6px 0 0', lineHeight: 1.5 }}>Este comprobante no tiene activo «Manejar terceros por ítem» en Siigo. Las facturas de mandato lo necesitan para poner la línea de ingresos para terceros a nombre de quien recibió la plata. Actívalo en Siigo Nube (Configuración → Comprobantes) y luego pulsa «Guardar y probar conexión» para actualizar.</p>}
+                            {mandato && docFV && typeof docFV.customer_by_item !== 'boolean' && <p style={{ fontSize: 11.5, color: C.tenue, margin: '6px 0 0', lineHeight: 1.5 }}>Para facturas de mandato, verifica en Siigo que este comprobante tenga activo «Manejar terceros por ítem».</p>}
                           </div>
                           <Campo rot="VENDEDOR" ayuda={cat.fuentes?.vendedores?.motivo ?? undefined}>
                             {select('seller_id', (cat.vendedores ?? []).map((u: any) => ({ v: u.id, t: u.nombre })), 'Siigo no devolvió vendedores')}

@@ -53,6 +53,7 @@ import { liquidacionDe, COLUMNAS_CIERRE_OTC, type Liquidacion } from '../_shared
 import { modelosDe, diaBogota, rangoDiaBogota, claveDiaria, leerClaveDiaria } from '../_shared/modelo-factura.ts'
 import { mergeRaw } from '../_shared/raw-data.ts'
 import { igualSeguro } from '../_shared/admin-auth.ts'
+import { TIPOS_MANDANTE, validarDatosPersona, contraparteMandante, documentoCatalogo, customerByItemDe, etiquetaComprobante, msgSinTerceroPorItem, llevaTerceroPorItem, esRechazoDocumentSettings } from './mandante.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_KEY  = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -189,7 +190,7 @@ async function diagnosticoComprobante(userId: string, token: string, partner: st
     const { data: fila } = await db.from('facturacion_config').select('catalogos').eq('user_id', userId).maybeSingle()
     const cat = ((fila as any)?.catalogos ?? null) as Record<string, unknown> | null
     if (cat && typeof cat === 'object') {
-      const documentos = lista.map(d => ({ id: d.id, code: d.code, name: d.name, clase: 'FV', electronic: d.electronic_type ?? d.electronic ?? null }))
+      const documentos = lista.map(d => documentoCatalogo(d, 'FV'))
       await db.from('facturacion_config').update({ catalogos: { ...cat, documentos } }).eq('user_id', userId)
     }
   } catch { /* el catálogo se refresca igual al probar la conexión */ }
@@ -570,7 +571,10 @@ async function traerCatalogos(token: string, partner: string) {
   ])
   const fuentes: Record<string, { ok: boolean; status: number; motivo: string | null; n: number }> = {}
   const anota = (k: string, r: Resp, arr: any[]) => { fuentes[k] = { ok: r.ok, status: r.status, motivo: r.ok ? null : motivoDe(r), n: arr.length } }
-  const tipoDoc = (d: any, clase: string) => ({ id: d.id, code: d.code, name: d.name, clase, electronic: d.electronic_type ?? d.electronic ?? null })
+  // Con active y customer_by_item («Manejar terceros por ítem»), para que
+  // Configuración avise antes de emitir una factura de mandato que Siigo
+  // rechazaría. Lo que Siigo no manda queda null.
+  const tipoDoc = documentoCatalogo
   const documentos = lista(doc).map((d: any) => tipoDoc(d, 'FV'))
   const vistos = new Set<string>()
   const documentos_ds = [...lista(docDs).map((d: any) => tipoDoc(d, 'DS')), ...lista(docFc).map((d: any) => tipoDoc(d, 'FC'))]
@@ -622,15 +626,8 @@ const esMandato = (cfg: any) => ['comision', 'psp'].includes(String(cfg?.modelo 
 //                y queda el registro de a quién se le transfirió.
 // A una persona natural sigue saliendo sola, al beneficiario.
 const MSG_POR_CONFIRMAR = 'Pendiente de confirmar: el beneficiario es una empresa. Elige si la factura va al titular (la empresa que recibió la plata) o a un mandante.'
-// Documentos con que se registra un mandante, con su código de Siigo (el
-// id_type de la tabla de la DIAN). Solo numéricos: el número se guarda en
-// dígitos en todo el flujo de la factura.
-const TIPOS_MANDANTE: Record<string, { idType: string; nombre: string; min: number; max: number }> = {
-  NIT: { idType: '31', nombre: 'NIT', min: 9, max: 10 },
-  CC: { idType: '13', nombre: 'Cédula de ciudadanía', min: 5, max: 10 },
-  CE: { idType: '22', nombre: 'Cédula de extranjería', min: 4, max: 10 },
-  PPT: { idType: '48', nombre: 'Permiso por protección temporal', min: 5, max: 15 },
-}
+// Los documentos con que se registra un mandante (TIPOS_MANDANTE) están en
+// mandante.ts, con el resto de la lógica pura del mandante.
 
 // «Retefuente comisiones 11 %» del catálogo de la cuenta (en el Siigo de
 // MEXITECH, el impuesto 41). Se busca por tipo y nombre en lo que devolvió
@@ -909,7 +906,10 @@ function partirNit(doc: string): { identification: string; check_digit?: string 
 type Direccion = { address: string; city: { country_code: string; state_code: string; city_code: string } }
 // idType: el tipo de documento en Siigo cuando no es cédula ni NIT (un
 // mandante con cédula de extranjería o PPT). Sin él: NIT → 31, persona → 13.
-type Contraparte = { identification: string; check_digit?: string; nombre: string; esDefault: boolean; esEmpresa: boolean; direccion: Direccion | null; email?: string | null; nombreMov?: string; idType?: string }
+// nombres/apellidos: los de un mandante persona, tal cual los escribió el
+// cliente. Sin ellos el nombre completo se parte en la primera palabra, y
+// «Ana María Pérez» quedaba en Siigo con nombre «Ana» y apellido «María Pérez».
+type Contraparte = { identification: string; check_digit?: string; nombre: string; esDefault: boolean; esEmpresa: boolean; direccion: Direccion | null; email?: string | null; nombreMov?: string; idType?: string; nombres?: string; apellidos?: string }
 // Sin calle no se inventa una: Siigo exige texto en address y la DIAN solo
 // valida el país, así que va dicho tal cual.
 const SIN_CALLE = 'Sin direccion informada'
@@ -1117,8 +1117,12 @@ async function asegurarCliente(token: string, partner: string, cfg: any, cp: Con
   if (!busca.ok) return { ok: false, error: `Buscando al cliente en Siigo — ${motivoDe(busca)}` }
   const existente = lista.find(x => String(x?.identification ?? '') === cp.identification) ?? lista[0]
   const partes = cp.nombre.split(/\s+/).filter(Boolean)
+  // Nombres y apellidos separados (mandante persona): van tal cual; si no,
+  // se parte el nombre completo como siempre.
+  const conNombres = !cp.esEmpresa && !!cp.nombres && !!cp.apellidos
+  const nombrePersona = conNombres ? [cp.nombres!, cp.apellidos!] : [partes[0] ?? cp.nombre, partes.slice(1).join(' ') || '.']
   // El contacto con correo es a donde Siigo manda la factura (mail.send).
-  const contactoNuevo = { first_name: partes[0] ?? cp.nombre, last_name: partes.slice(1).join(' ') || '.', email: cp.email || correoGenerico(cp.nombre, cp.identification) }
+  const contactoNuevo = { first_name: nombrePersona[0], last_name: nombrePersona[1], email: cp.email || correoGenerico(cp.nombre, cp.identification) }
   if (existente) {
     // Ya existe: se le completa lo que le falte (el país —la DIAN lo exige en
     // el documento soporte— y un correo), sin tocar lo que ya tiene. El
@@ -1160,7 +1164,7 @@ async function asegurarCliente(token: string, partner: string, cfg: any, cp: Con
   const comunes = { branch_office: 0, active: true, vat_responsible: false, fiscal_responsibilities: [{ code: 'R-99-PN' }], address: cp.direccion ?? direccionGenerica(cfg), ...(cp.esDefault ? {} : { contacts: [contactoNuevo] }) }
   const cuerpo = cp.esEmpresa && !cp.esDefault
     ? { type: rol, person_type: 'Company', id_type: '31', identification: cp.identification, ...(cp.check_digit ? { check_digit: cp.check_digit } : {}), name: [cp.nombre], commercial_name: cp.nombre, ...comunes }
-    : { type: rol, person_type: 'Person', id_type: cp.idType ?? '13', identification: cp.identification, name: [partes[0] ?? cp.nombre, partes.slice(1).join(' ') || '.'], ...comunes }
+    : { type: rol, person_type: 'Person', id_type: cp.idType ?? '13', identification: cp.identification, name: nombrePersona, ...comunes }
   const crea = await siigo('POST', '/v1/customers', { token, partner, body: cuerpo })
   if (!crea.ok) return { ok: false, error: `Creando al cliente ${cp.identification} en Siigo — ${motivoDe(crea)}` }
   return { ok: true }
@@ -1387,14 +1391,8 @@ async function emitirSinSello(folio: number, opts: { forzar?: boolean; desdeCola
         await marcar({ factura_estado: 'por_confirmar', factura_error: MSG_POR_CONFIRMAR, factura_tipo: 'FV' })
         return { ok: true, estado: 'por_confirmar', aviso: MSG_POR_CONFIRMAR }
       }
-      if (ben.esEmpresa && dest?.tipo === 'mandante' && dest.mandante?.documento) {
-        const tipoM = TIPOS_MANDANTE[String(dest.mandante.tipoDoc ?? '')]
-        return emitirComision(userId, String((comp as any).transaction_id), {
-          identification: String(dest.mandante.documento), nombre: String(dest.mandante.nombre ?? ''),
-          esEmpresa: dest.mandante.tipoDoc === 'NIT', ...(tipoM && dest.mandante.tipoDoc !== 'NIT' ? { idType: tipoM.idType } : {}),
-          auto: !opts.forzar, emisora,
-        })
-      }
+      const cpMandante = ben.esEmpresa ? contraparteMandante(dest) : null
+      if (cpMandante) return emitirComision(userId, String((comp as any).transaction_id), { ...cpMandante, auto: !opts.forzar, emisora })
       return emitirComision(userId, String((comp as any).transaction_id), { identification: ben.identification, nombre: ben.nombre, esEmpresa: ben.esEmpresa, auto: !opts.forzar, emisora })
     }
     // Comisión: al ordenante (el cliente por cuenta de quien se pagó), que se
@@ -2007,7 +2005,7 @@ async function reenviarRechazada(userId: string, txId: string): Promise<any> {
 // Siigo la toma como duplicada, vuelve a la cola con espera en vez de quedar
 // 'pendiente': el cron reintenta los 'pendiente' con las reglas automáticas,
 // que no saben del cliente elegido en el lote.
-type DatosComision = { identification: string; nombre?: string; esEmpresa?: boolean; idType?: string; pct?: number; auto?: boolean; reemplazo?: boolean; cola?: Record<string, any>; emisora?: string }
+type DatosComision = { identification: string; nombre?: string; esEmpresa?: boolean; idType?: string; nombres?: string; apellidos?: string; email?: string; pct?: number; auto?: boolean; reemplazo?: boolean; cola?: Record<string, any>; emisora?: string }
 async function emitirComision(userId: string, txId: string, d: DatosComision): Promise<any> {
   const emisora = d.emisora ?? await emisoraDeTx(userId, txId)
   const r = await emitirComisionSinSello(userId, txId, { ...d, emisora })
@@ -2111,7 +2109,8 @@ async function emitirComisionSinSello(userId: string, txId: string, d: DatosComi
   // beneficiario, RUES para empresas, o el respaldo).
   const esEmpresa = d.esEmpresa ?? (identification.length === 9)
   const partes = esEmpresa ? partirNit(identification) : { identification }
-  const cp: Contraparte = { ...partes, nombre: String(d.nombre ?? '').trim() || identification, esDefault: false, esEmpresa, direccion: null, ...(d.idType && !esEmpresa ? { idType: d.idType } : {}) }
+  const cp: Contraparte = { ...partes, nombre: String(d.nombre ?? '').trim() || identification, esDefault: false, esEmpresa, direccion: null, ...(d.idType && !esEmpresa ? { idType: d.idType } : {}),
+    ...(d.nombres && d.apellidos && !esEmpresa ? { nombres: d.nombres, apellidos: d.apellidos } : {}), ...(d.email ? { email: d.email } : {}) }
   // En paralelo: ¿el cliente ya existe en Siigo? y el ítem en vivo. La
   // dirección (que puede pedir el RUES, lento) solo se busca si hay que
   // CREAR al cliente: uno que ya existe no la necesita para la factura.
@@ -2211,6 +2210,15 @@ async function emitirComisionSinSello(userId: string, txId: string, d: DatosComi
       ctx.beneficiario = benef.nombre
     }
   }
+  // Factura de mandato con tercero por ítem en un comprobante que, según el
+  // catálogo de Siigo, no tiene «Manejar terceros por ítem»: Siigo la
+  // rechaza con document_settings · stamp.send (que parece otro problema).
+  // Se dice qué activar sin llamar a Siigo. Si el catálogo no lo informa
+  // (null), se intenta y el rechazo se traduce igual (más abajo).
+  const docsFV = cfg.catalogos?.documentos
+  const sinTerceroPorItem = () => msgSinTerceroPorItem(etiquetaComprobante(docsFV, cfg.document_id))
+  const esMandante = (detPrevio as any)?.destinatario?.tipo === 'mandante'
+  if (terceroLinea && customerByItemDe(docsFV, cfg.document_id) === false) return falla(sinTerceroPorItem())
   const descripcion = plantilla(cfg.desc_comision || (mandato ? 'Comisión por intermediación en recaudo y dispersión' : 'Comisión {utilidad} % sobre {monto} · Comprobante Lincoin {numero}')).slice(0, 500)
   const descTerceros = plantilla(cfg.desc_terceros || 'Ingresos recibidos para terceros').slice(0, 500)
   const observations = mandato
@@ -2356,6 +2364,13 @@ async function emitirComisionSinSello(userId: string, txId: string, d: DatosComi
       }
     }
   }
+  // Con MANDANTE no se reintenta sin el tercero: la línea de terceros a
+  // nombre del cliente diría que la plata la recibió el mandante, y es
+  // justo lo que la factura de mandato tiene que separar. Se frena y se
+  // dice qué activar en Siigo.
+  if (!r.ok && terceroLinea && esMandante && /customer_by_item|items?\.?\[?\d*\]?\.?customer|customer.*item/i.test(motivoDe(r))) {
+    return falla(sinTerceroPorItem(), { factura_detalle: { enviado: arm.cuerpo, intentos } })
+  }
   if (!r.ok && terceroLinea && /customer_by_item|items?\.?\[?\d*\]?\.?customer|customer.*item/i.test(motivoDe(r))) {
     notaTercero = `El tipo de documento de Siigo no admite tercero por ítem (activá "Manejar terceros por ítem" en la configuración del documento); la línea de terceros quedó a nombre del cliente.`
     terceroLinea = null
@@ -2372,6 +2387,14 @@ async function emitirComisionSinSello(userId: string, txId: string, d: DatosComi
     }
     await marcar({ factura_estado: 'pendiente', factura_error: espera, factura_tipo: 'FV', factura_detalle: { enviado: cuerpo, intentos } })
     return { ok: false, error: espera, reintento: true }
+  }
+  // document_settings · stamp.send con tercero por ítem en el cuerpo: es el
+  // comprobante sin «Manejar terceros por ítem» (el mismo comprobante emite
+  // sin problema las de mandato que no llevan items[].customer). Ese mensaje
+  // va en lugar del de «comprobante no electrónico», que mandaba a cambiar
+  // un comprobante que sí es electrónico.
+  if (!r.ok && esRechazoDocumentSettings(motivoDe(r)) && llevaTerceroPorItem(cuerpo)) {
+    return falla(sinTerceroPorItem(), { factura_detalle: { enviado: cuerpo, intentos, comision: { pct, comision, base, iva: ivaV, total, tarifa, cliente: { identification: cp.identification, nombre: cp.nombre } } } })
   }
   const diagComp = !r.ok && esErrorComprobante(motivoDe(r)) ? await diagnosticoComprobante(userId, t.token, partner, cfg) : ''
   if (!r.ok) return falla(`Siigo rechazó la factura de comisión — ${motivoDe(r)}${diagComp ? ` ${diagComp}` : ''} · Se mandó base ${base} con tarifa ${(tarifa * 100).toFixed(2)} % (${intentos.length} intento${intentos.length === 1 ? '' : 's'}). ${notaVivo}${intentos.length > 1 ? ' Se reintentó con la tarifa que Siigo aplica y tampoco.' : ''}`, { factura_detalle: { enviado: cuerpo, intentos, comision: { pct, comision, base, iva: ivaV, total, tarifa, ...(ret ? { retencion: { id: ret.id, nombre: ret.name, pct: ret.percentage, valor: arm.retV } } : {}), cliente: { identification: cp.identification, nombre: cp.nombre } } } })
@@ -2799,7 +2822,7 @@ async function encolarLote(userId: string, body: any): Promise<any> {
         } else {
           if (!salida) { no(`En el modelo ${modelo === 'psp' ? 'PSP' : 'Comisión'} los depósitos no llevan factura.`); continue }
           const rd: any = tx.raw_data ?? {}
-          let cli: { identification: string; nombre: string; esEmpresa: boolean; idType?: string } | null
+          let cli: { identification: string; nombre: string; esEmpresa: boolean; idType?: string; nombres?: string; apellidos?: string; email?: string } | null
           if (modelo === 'psp') {
             // PSP: al beneficiario del envío, con el documento con que se le
             // envió. Sin documento no hay a quién facturar.
@@ -2809,10 +2832,8 @@ async function encolarLote(userId: string, body: any): Promise<any> {
             // titular/mandante. Con ella, a quien se eligió.
             const dest: any = det?.destinatario ?? null
             if (ben.esEmpresa && !dest?.tipo) { no('Pendiente de confirmar: el beneficiario es una empresa. Elige desde el movimiento si la factura va al titular o a un mandante.'); continue }
-            if (ben.esEmpresa && dest.tipo === 'mandante' && dest.mandante?.documento) {
-              const tipoM = TIPOS_MANDANTE[String(dest.mandante.tipoDoc ?? '')]
-              cli = { identification: String(dest.mandante.documento), nombre: String(dest.mandante.nombre ?? ''), esEmpresa: dest.mandante.tipoDoc === 'NIT', ...(tipoM && dest.mandante.tipoDoc !== 'NIT' ? { idType: tipoM.idType } : {}) }
-            } else cli = { identification: ben.identification, nombre: ben.nombre, esEmpresa: ben.esEmpresa }
+            const cpMandante = ben.esEmpresa ? contraparteMandante(dest) : null
+            cli = cpMandante ?? { identification: ben.identification, nombre: ben.nombre, esEmpresa: ben.esEmpresa }
           } else {
             const o: any = rd?.recipient?.ordenante ?? rd?.ordenante ?? null
             const docO = String(o?.doc ?? '').replace(/\D/g, '')
@@ -2867,6 +2888,8 @@ async function emitirDeCola(userId: string, f: any): Promise<'emitida' | 'error'
       identification: String(lote.cliente?.identification ?? ''), nombre: lote.cliente?.nombre ? String(lote.cliente.nombre) : undefined,
       esEmpresa: typeof lote.cliente?.esEmpresa === 'boolean' ? lote.cliente.esEmpresa : undefined,
       ...(lote.cliente?.idType ? { idType: String(lote.cliente.idType) } : {}),
+      ...(lote.cliente?.nombres && lote.cliente?.apellidos ? { nombres: String(lote.cliente.nombres), apellidos: String(lote.cliente.apellidos) } : {}),
+      ...(lote.cliente?.email ? { email: String(lote.cliente.email) } : {}),
       pct: Number(lote.pct) || undefined, reemplazo: !!lote.reemplazo, cola: { ...lote, pasadas },
     })
   } catch (e) { r = { ok: false, error: String((e as Error)?.message ?? e) } }
@@ -4422,11 +4445,16 @@ Deno.serve(async (req) => {
       const ben = contraparteDe(cD, cfgD ?? {})
       if (ben.esDefault) return json({ ok: false, error: 'El envío no trae el documento del beneficiario. Revísalo en la lista de beneficiarios.' })
       const docBen = `${ben.identification}${ben.check_digit ? `-${ben.check_digit}` : ''}`
-      let mandante: { nombre: string; tipoDoc: string; documento: string } | null = null
+      let mandante: { nombre: string; tipoDoc: string; documento: string; nombres?: string; apellidos?: string; email?: string } | null = null
       if (destino === 'mandante') {
         const m = body.mandante ?? {}
-        const nombre = String(m.nombre ?? '').replace(/\s+/g, ' ').trim()
         const tipoDoc = String(m.tipoDoc ?? '').toUpperCase()
+        // Nombres, apellidos (persona) y correo: opcionales, para crear al
+        // mandante en Siigo bien partido y con su correo (a donde Siigo manda
+        // la factura). Una pantalla vieja que solo manda «nombre» sigue igual.
+        const vp = validarDatosPersona(m, tipoDoc)
+        if (!vp.ok) return json({ ok: false, error: vp.error })
+        const nombre = vp.datos.nombres && vp.datos.apellidos ? `${vp.datos.nombres} ${vp.datos.apellidos}` : String(m.nombre ?? '').replace(/\s+/g, ' ').trim()
         const numero = String(m.numero ?? '').replace(/[\s.\-]/g, '')
         const t = TIPOS_MANDANTE[tipoDoc]
         if (nombre.length < 3 || nombre.length > 150 || !/^[\p{L}\p{N} .,&'()\-]+$/u.test(nombre)) return json({ ok: false, error: 'Escribe el nombre o la razón social del mandante (letras, números y . , & \' ( ) -).' })
@@ -4437,7 +4465,7 @@ Deno.serve(async (req) => {
         const base = tipoDoc === 'NIT' ? numero.slice(0, 9) : numero
         if (base === ben.identification) return json({ ok: false, error: 'Ese es el documento de la empresa que recibió la plata: elige «Titular».' })
         if ((await documentosPropios(userId)).has(baseDoc(base))) return json({ ok: false, error: 'Ese documento es de tu propia empresa: a la misma empresa no se le factura.' })
-        mandante = { nombre, tipoDoc, documento: base }
+        mandante = { nombre, tipoDoc, documento: base, ...vp.datos }
       }
       const destinatario = {
         tipo: destino,

@@ -122,6 +122,21 @@ const MODELO: Record<string, { corto: string; largo: string }> = {
   colombia: { corto: 'Colombia · diaria', largo: 'Una factura por día (día vencido) con todo lo que movió' },
   exterior: { corto: 'Exterior · por movimiento', largo: 'Una factura por cada movimiento' },
 };
+// Banderas del comprobante FV en el selector, igual que en FacturacionConfig
+// (electrónico / inactivo / terceros por ítem). Solo se dice lo que Siigo
+// devolvió: catálogos viejos sin active / customer_by_item no afirman nada.
+const banderasDocFV = (d: any): string => {
+  const v = d?.electronic;
+  const elec = v == null || v === '' ? ''
+    : v === false || /^no|noelectr|none|false/i.test(String(v)) ? 'no electrónica'
+    : v === true || /electr/i.test(String(v)) ? 'electrónica' : '';
+  return [
+    elec,
+    d?.active === false ? 'inactivo' : '',
+    typeof d?.customer_by_item === 'boolean' ? `terceros por ítem: ${d.customer_by_item ? 'sí' : 'no'}` : '',
+  ].filter(Boolean).join(' · ');
+};
+
 const ChipModelo: React.FC<{ modelo?: string; manual?: boolean }> = ({ modelo, manual }) => !modelo ? null : (
   <span title={MODELO[modelo]?.largo + (manual ? ' · ajustado a mano en la ficha del cliente' : ' · según el país del registro')}
     className={`inline-block text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded-full border whitespace-nowrap ${modelo === 'exterior' ? 'border-sky-300 text-sky-700' : 'border-slate-300 text-slate-500'}`}>
@@ -932,7 +947,7 @@ const Facturacion: React.FC<{ onAviso: (m: string, ok: boolean) => void }> = ({ 
         <h5 className="font-bold text-slate-800 text-sm">2 · La factura</h5>
         {!cat && <p className="text-[11px] text-slate-500">Probá la conexión para traer de Siigo los tipos de factura, vendedores, formas de pago e ítems.</p>}
         <div className="grid sm:grid-cols-3 gap-3">
-          {campo('Tipo de factura (FV)', sel('document_id', (cat?.documentos ?? []).map((d: any) => ({ v: d.id, n: `${d.code ? d.code + ' · ' : ''}${d.name}` })), 'Elegí…'))}
+          {campo('Tipo de factura (FV)', sel('document_id', (cat?.documentos ?? []).map((d: any) => ({ v: d.id, n: `${d.code ? d.code + ' · ' : ''}${d.name}${banderasDocFV(d) ? ` · ${banderasDocFV(d)}` : ''}` })), 'Elegí…'))}
           {campo('Vendedor', sel('seller_id', (cat?.vendedores ?? []).filter((v: any) => v.activo !== false).map((v: any) => ({ v: v.id, n: v.nombre })), 'Elegí…'))}
           {campo('Forma de pago', sel('payment_id', (cat?.pagos ?? []).map((p: any) => ({ v: p.id, n: p.name })), 'Elegí…'))}
           {campo('Ítem ingresos para terceros', sel('item_terceros', prodOpts, 'Elegí…'), 'Va SIN IVA.')}

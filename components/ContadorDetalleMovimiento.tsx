@@ -8,7 +8,11 @@
 //
 //  Se pinta primero con la fila del comprobante que ya llegó con los datos
 //  de la empresa (instantáneo) y después se refresca con la consulta a
-//  Siigo, que trae el estado DIAN al día. Solo lectura: nada se emite acá.
+//  Siigo, que trae el estado DIAN al día. Casi todo es de lectura; las
+//  excepciones son reenviar una rechazada y, en un PSP con beneficiario
+//  empresa que espera decisión, elegir a quién va la factura (sin eso la
+//  factura queda «pendiente» para siempre y el contador no tenía cómo
+//  moverla desde aquí).
 // ══════════════════════════════════════════════════════════════════
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -17,6 +21,8 @@ import { llamarFuncion } from '../lib/edge';
 import { ReenvioDianModal } from './ReenvioDianModal';
 import { motivoLegibleCliente, tipoDocumentoMostrado } from '../lib/textoCliente';
 import { nombreCuenta, esBrebTx, cuentaAchDe } from '../lib/nombreCuenta';
+import { EmpresaFacturacion } from '../lib/facturacionEmpresa';
+import FacturaDestinatarioModal from './FacturaDestinatarioModal';
 
 const FONT = 'Archivo, system-ui, sans-serif';
 const MONO = 'ui-monospace, Menlo, monospace';
@@ -132,7 +138,7 @@ const Encabezado: React.FC<{ titulo: string; subtitulo: string; numero: string }
   </div>
 );
 
-export const ContadorDetalleMovimiento: React.FC<{ tx: any; comprobante: any | null; empresaId: string; empresa: { nombre: string; nit: string }; onCerrar: () => void }> = ({ tx, comprobante, empresaId, empresa, onCerrar }) => {
+export const ContadorDetalleMovimiento: React.FC<{ tx: any; comprobante: any | null; empresaId: string; empresa: { nombre: string; nit: string }; onCerrar: () => void; soloLectura?: boolean }> = ({ tx, comprobante, empresaId, empresa, onCerrar, soloLectura = false }) => {
   const [consulta, setConsulta] = useState<{ estado: 'cargando' | 'ok' | 'error'; documento?: any; comprobante?: any; error?: string }>({ estado: 'cargando' });
   const [pdfBajando, setPdfBajando] = useState(false);
   const [aviso, setAviso] = useState<string | null>(null);
@@ -141,6 +147,9 @@ export const ContadorDetalleMovimiento: React.FC<{ tx: any; comprobante: any | n
   // version: vuelve a pedir el documento tras reenviar una rechazada.
   const [reenvioAbierto, setReenvioAbierto] = useState(false);
   const [version, setVersion] = useState(0);
+  // PSP a una empresa en «por_confirmar»: el mismo modal de Contabilidad
+  // (titular o mandante).
+  const [destinoAbierto, setDestinoAbierto] = useState(false);
 
   useEffect(() => {
     let vivo = true;
@@ -274,12 +283,34 @@ export const ContadorDetalleMovimiento: React.FC<{ tx: any; comprobante: any | n
   const rechazoMsgs: string[] = Array.isArray(doc?.rechazo_dian?.mensajes) ? doc.rechazo_dian.mensajes : [];
 
   const partes = fmt(tx.amount, tx.currency);
+  // Misma regla que el botón de Contabilidad: solo con permiso de escritura
+  // y con la operación completada.
+  const puedeElegirDestino = doc?.estado === 'por_confirmar' && !soloLectura && st === 'Completado' && !!tx.id;
 
   return (
     <>
       {reenvioAbierto && doc && <ReenvioDianModal numero={doc.numero ?? null}
         enviar={() => llamarFuncion('facturacion', { action: 'reenviar_rechazada', transactionId: String(tx.id), empresaId }, 130000)}
         onCerrar={enviada => { setReenvioAbierto(false); if (enviada) setVersion(v => v + 1); }} />}
+      {/* El modal llama a `facturacion` con useFacturacion(), que toma el
+          empresaId del contexto. Este detalle se pinta fuera del Provider de
+          ContabilidadDashboard (es hermano en ContadorDashboard), así que se
+          lo damos aquí: sin él la decisión saldría a nombre del contador. */}
+      {destinoAbierto && (
+        <EmpresaFacturacion.Provider value={empresaId}>
+          <FacturaDestinatarioModal
+            transactionId={String(tx.id)}
+            titularInicial={docNum ? { nombre: contraparte, documento: docNum, esEmpresa: true } : null}
+            resumen={`${TIPOS[tipo] ?? (tipo || 'Movimiento')} · ${contraparte || '—'} · ${partes}`}
+            onCerrar={() => setDestinoAbierto(false)}
+            onListo={(r: any) => {
+              setDestinoAbierto(false); setVersion(v => v + 1);
+              if (r?.estado === 'emitida') alert(`Factura ${r.numero ?? ''} emitida.`.replace('  ', ' '));
+              else if (r?.aviso || r?.estado) alert(String(r.aviso ?? `La factura quedó en «${r.estado}».`));
+            }}
+          />
+        </EmpresaFacturacion.Provider>
+      )}
     <div onClick={onCerrar} style={{ position: 'fixed', inset: 0, zIndex: 80, background: 'rgba(4,5,4,0.85)', backdropFilter: 'blur(4px)', display: 'grid', placeItems: 'center', padding: 16, fontFamily: FONT }}>
       <div role="dialog" aria-modal="true" onClick={e => e.stopPropagation()} style={{ width: '100%', maxWidth: 520, maxHeight: '92vh', overflowY: 'auto', background: C.tarjeta, border: '1px solid rgba(255,255,255,0.12)', borderRadius: 18 }}>
         <div className="flex items-center justify-between" style={{ padding: '18px 22px 12px' }}>
@@ -326,6 +357,12 @@ export const ContadorDetalleMovimiento: React.FC<{ tx: any; comprobante: any | n
               <p style={{ fontSize: 12, color: C.sub, margin: '6px 0 2px', lineHeight: 1.5 }}>No se emitió factura ni documento soporte para este movimiento.</p>
             )}
             {doc && <Filas filas={filasDoc} copiar={copiar} />}
+            {puedeElegirDestino && (
+              <>
+                <p style={{ fontSize: 12, color: C.sub, margin: '6px 0 0', lineHeight: 1.5 }}>El beneficiario es una empresa: la factura no sale hasta elegir si va al titular o a un mandante.</p>
+                <button onClick={() => setDestinoAbierto(true)} className="w-full flex items-center justify-center" style={{ gap: 6, marginTop: 10, padding: '10px 0', borderRadius: 9, fontSize: 12.5, fontWeight: 700, color: C.text, background: 'rgba(245,158,11,0.10)', border: '1px solid rgba(245,158,11,0.40)', cursor: 'pointer', fontFamily: FONT }}>Elegir a quién va la factura</button>
+              </>
+            )}
             {doc && conDoc && items.length > 0 && (
               <div style={{ marginTop: 6, paddingTop: 8, borderTop: `1px solid ${C.linea}` }}>
                 <p style={{ fontSize: 10.5, fontWeight: 700, color: C.sub, letterSpacing: 0.4, margin: '0 0 4px' }}>ÍTEMS</p>
