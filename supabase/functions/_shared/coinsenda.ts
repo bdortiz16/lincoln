@@ -14,7 +14,7 @@
 //     en Ajustes → Desarrollador.
 //   · Cada llamada lleva `Authorization: Bearer <jwt>`. Los GET mandan
 //     `country=international` y el `filter` en corchetes (como axios), y los
-//     POST van envueltos en { data: { country, recaptcha_response, ... } },
+//     POST van envueltos en { data: { country, ... } } (sin recaptcha_response desde el 3 dic),
 //     que es lo que manda el SDK.
 //   · `{id}` en la ruta es el userId que viene dentro del jwt.
 //   · El SDK NO lanza con un 4xx: devuelve { status, data }. Aquí igual, y
@@ -160,6 +160,61 @@ function payloadDe(jwt: string): Record<string, any> {
 // instancia y se renueva sola un minuto antes de vencer.
 const sesiones = new Map<string, { jwt: string; refresh: string | null; vence: number; userId: string | null }>()
 
+// ── RITMO Y PAUSA (3 dic) ────────────────────────────────────────────
+// Coinsenda bloqueó la Cuenta 4 por exceso de solicitudes (465
+// remotequeryguard_9) y pidió revisar cuántas hacemos por segundo. El
+// vigilante (cada 3 min) releía hasta 90 retiros seguidos, sin espacio entre
+// uno y otro, y durante el bloqueo seguía insistiendo: nunca se levantaba.
+//  · ESPACIO: entre dos solicitudes a la misma cuenta, desde una misma
+//    instancia, pasan al menos ESPACIO_MS (≤ 3 por segundo).
+//  · PAUSA: al recibir el bloqueo se guarda en system_config
+//    (coinsenda_pausa:<cuenta>) y ninguna función le escribe a esa cuenta
+//    hasta que venza. Se lee de la base cada 15 s como mucho.
+export const ESPACIO_MS = 350
+export const PAUSA_BLOQUEO_MS = 10 * 60_000
+const ultimaSolicitud = new Map<number, number>()
+const dormir = (ms: number) => new Promise(r => setTimeout(r, ms))
+async function espaciar(cuenta: number): Promise<void> {
+  const ahora = Date.now()
+  const prox = Math.max(ahora, (ultimaSolicitud.get(cuenta) ?? 0) + ESPACIO_MS)
+  ultimaSolicitud.set(cuenta, prox)
+  if (prox > ahora) await dormir(prox - ahora)
+}
+/** 465 remotequeryguard_9 "Too many failed requests": el bloqueo por volumen. */
+export function esBloqueoPorSolicitudes(r: { status: number; data: any }): boolean {
+  if (r.status !== 465 && r.status !== 429) return false
+  const e = r.data?.error && typeof r.data.error === 'object' ? r.data.error : (r.data ?? {})
+  const codigo = String(e.code ?? e.error_code ?? '')
+  if (codigo === 'pausa_lincoin') return false
+  return r.status === 429 || codigo === 'remotequeryguard_9' || /too many (failed )?requests/i.test(String(e.message ?? e.error ?? ''))
+}
+const clavePausa = (cuenta: number) => `coinsenda_pausa:${cuenta}`
+const pausaLeida = new Map<number, { hasta: number; at: number }>()
+const horaBogota = (ms: number) => new Date(ms).toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' })
+// deno-lint-ignore no-explicit-any
+async function pausaCoinsenda(db: any, cuenta: number): Promise<number | null> {
+  const c = pausaLeida.get(cuenta)
+  let hasta = c && Date.now() - c.at < 15_000 ? c.hasta : NaN
+  if (!Number.isFinite(hasta)) {
+    try {
+      const { data } = await db.from('system_config').select('value').eq('key', clavePausa(cuenta)).maybeSingle()
+      hasta = Number(JSON.parse(String(data?.value ?? '{}'))?.hasta ?? 0) || 0
+    } catch { hasta = 0 }
+    pausaLeida.set(cuenta, { hasta, at: Date.now() })
+  }
+  return hasta > Date.now() ? hasta : null
+}
+// deno-lint-ignore no-explicit-any
+async function pausarCoinsenda(db: any, cuenta: number, url: string): Promise<void> {
+  const hasta = Date.now() + PAUSA_BLOQUEO_MS
+  pausaLeida.set(cuenta, { hasta, at: Date.now() })
+  const ruta = (() => { try { return new URL(url).pathname } catch { return '' } })()
+  try {
+    await db.from('system_config').upsert({ key: clavePausa(cuenta), value: JSON.stringify({ hasta, desde: Date.now(), ruta }) }, { onConflict: 'key' })
+    await db.from('audit_log').insert({ user_id: null, action: 'coinsenda.pausa_bloqueo', metadata: { cuenta, ruta, hasta: new Date(hasta).toISOString(), at: new Date().toISOString() } })
+  } catch { /* la pausa en memoria sigue valiendo en esta instancia */ }
+}
+
 export class ClienteCoinsenda {
   // deno-lint-ignore no-explicit-any
   constructor(private db: any, private cfg: ConfigCoinsenda, private espera = 30_000) {}
@@ -176,6 +231,11 @@ export class ClienteCoinsenda {
   get cuenta(): CuentaCoinsenda { return this.cfg.cuenta }
 
   private async http(url: string, init: RequestInit): Promise<RespuestaCoinsenda> {
+    // BLOQUEO DE COINSENDA (remotequeryguard_9, 1 y 3 dic): mientras dure la
+    // pausa no se le manda nada; cada solicitud rechazada alargaba el bloqueo.
+    const pausa = await pausaCoinsenda(this.db, this.cfg.cuenta)
+    if (pausa) return { status: 465, data: { error: { message: `Too many failed requests: Lincoin no le escribe a Coinsenda hasta las ${horaBogota(pausa)} (pausa por el bloqueo de Coinsenda).`, code: 'pausa_lincoin' } } }
+    await espaciar(this.cfg.cuenta)
     const ctrl = new AbortController()
     const t = setTimeout(() => ctrl.abort(), this.espera)
     try {
@@ -183,6 +243,7 @@ export class ClienteCoinsenda {
       const texto = await r.text()
       let data: any = null
       try { data = texto ? JSON.parse(texto) : null } catch { data = { error: { message: texto.slice(0, 300) } } }
+      if (esBloqueoPorSolicitudes({ status: r.status, data })) await pausarCoinsenda(this.db, this.cfg.cuenta, url)
       return { status: r.status, data }
     } catch (e) {
       return { status: 0, data: null, error: ctrl.signal.aborted ? `sin respuesta en ${Math.round(this.espera / 1000)} s` : String((e as Error)?.message ?? e) }
@@ -248,8 +309,12 @@ export class ClienteCoinsenda {
       if (q) url += `?${q}`
       return this.http(url, { method: 'GET', headers })
     }
-    // `recaptcha_response` va porque el SDK oficial lo pone en todo POST.
-    const data: Record<string, unknown> = { country: 'international', recaptcha_response: 'BYPASS_RECAPTCHA_DEV', ...(opts.data ?? {}) }
+    // Sin `recaptcha_response` (3 dic). El SDK oficial lo pone en todo POST,
+    // pero desde el 9 nov Coinsenda lo rechaza (465 remotequeryguard_7) en
+    // todas las rutas que usamos, y cada envío dejaba 3 solicitudes rechazadas
+    // que cuentan para su bloqueo por exceso de solicitudes. Si alguna ruta
+    // rechaza otro campo, el reintento de abajo lo sigue quitando.
+    const data: Record<string, unknown> = { country: 'international', ...(opts.data ?? {}) }
     const r = await this.http(url, { method: 'POST', headers, body: JSON.stringify({ data }) })
     // SCHEMA CERRADO (9 nov): Coinsenda pasó «crear retiro» a
     // additionalProperties:false y desde entonces responde 465

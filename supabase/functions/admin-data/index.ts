@@ -274,10 +274,21 @@ async function bolsaCoinsenda(cuenta: CuentaCoinsenda): Promise<number | null> {
 async function leerBolsaCoinsenda(cuenta: CuentaCoinsenda): Promise<{ cop: number } | { error: string; sinConfigurar?: boolean }> {
   const cfg = await configCoinsenda(db, cuenta)
   if (!cfg.email && !cfg.telefono) return { error: `La Cuenta ${cuenta} de Coinsenda no está configurada (Admin → Coinsenda).`, sinConfigurar: true }
+  // Lectura compartida 60 s (3 dic): cada pestaña del panel releía la bolsa
+  // cada 30 s, con login y consulta a Coinsenda por cuenta. Coinsenda bloqueó
+  // la Cuenta 4 por exceso de solicitudes.
+  const claveCache = `coinsenda_bolsa_cache:${cuenta}`
+  try {
+    const { data: fila } = await db.from('system_config').select('value').eq('key', claveCache).maybeSingle()
+    const v = fila?.value ? JSON.parse(String(fila.value)) : null
+    if (v && Number.isFinite(Number(v.cop)) && Date.now() - Number(v.at) < 60_000) return { cop: Number(v.cop) }
+  } catch { /* sin caché: se lee de Coinsenda */ }
   try {
     const b = await billeteraCop(new ClienteCoinsenda(db, cfg, 20_000))
     if ('error' in b) return { error: b.error }
-    return Number.isFinite(b.disponible) ? { cop: b.disponible } : { error: 'Coinsenda no devolvió el disponible de la billetera COP.' }
+    if (!Number.isFinite(b.disponible)) return { error: 'Coinsenda no devolvió el disponible de la billetera COP.' }
+    await db.from('system_config').upsert({ key: claveCache, value: JSON.stringify({ cop: b.disponible, at: Date.now() }) }, { onConflict: 'key' }).then(() => {}, () => {})
+    return { cop: b.disponible }
   } catch (e) { return { error: String((e as Error)?.message ?? e).slice(0, 200) } }
 }
 

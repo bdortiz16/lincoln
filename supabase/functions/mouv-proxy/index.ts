@@ -3205,6 +3205,14 @@ serve(async (req: Request) => {
     const barrido = vigilanteCoinsenda || (caller.admin && payload?.todos === true)
     const userId = barrido ? null : requireOwner(caller, payload)
     if (!barrido && !userId) return json(403, { error: 'forbidden', message: 'Vuelve a iniciar sesión.' })
+    // UN barrido a la vez (3 dic): el cron cada 3 min y CADA panel de admin
+    // abierto lanzaban el barrido completo, cada uno releyendo todo en
+    // Coinsenda. Con el candado, el que llega mientras otro corrió hace menos
+    // de 150 s no le pregunta nada a Coinsenda.
+    if (barrido) {
+      const cb = await reclamarCandado(db, 'cs_barrido', 150, null, 'coinsenda_barrido')
+      if (cb !== 'ok' && cb !== 'sin_tabla') return json(200, { ok: true, checked: 0, results: [], enCurso: true })
+    }
     // Ventana de 60 días (antes 15): un envío Procesando de 16 días dejaba de
     // mirarse y la plata del cliente se quedaba descontada sin que nadie lo
     // supiera. Se leen hasta 200 y se revisan 40 por vuelta, primero los que
@@ -3224,7 +3232,7 @@ serve(async (req: Request) => {
     if (errFilas) return json(500, { ok: false, error: 'lectura', message: 'No se pudieron leer los envíos de las Cuentas 3 y 4.' })
     const esperaPersona = (t: any) => { const r = t?.raw_data ?? {}; return !!(r.retiroNoEncontrado || r.estadoDesconocido || r.sinReferencia || r.pendienteViejo) }
     const filas = [...(filasTodas ?? []).filter((t: any) => !esperaPersona(t)), ...(filasTodas ?? []).filter(esperaPersona)]
-      .slice(0, barrido ? 40 : 15)
+      .slice(0, barrido ? 20 : 15)
     // Lo que no se puede resolver solo NO se queda en silencio: la fila pasa
     // a revisión manual, queda en la auditoría y se avisa a los admins. Una
     // sola vez por motivo, para no repetir el aviso cada 3 minutos.
@@ -3263,7 +3271,11 @@ serve(async (req: Request) => {
       .limit(barrido ? 300 : 60)
     if (!barrido) qC = qC.eq('user_id', userId!)
     const { data: completadas } = await qC
-    const topeCompletadas = barrido ? 50 : 10
+    // Topes bajados el 3 dic (40 → 20 en proceso, 50 → 20 completados) y
+    // ritmo de 5 → 10 min y 30 → 60 min: Coinsenda bloqueó la Cuenta 4 por
+    // exceso de solicitudes y este barrido, cada 3 minutos, era la mayor
+    // parte. Las solicitudes además van espaciadas (ClienteCoinsenda).
+    const topeCompletadas = barrido ? 20 : 10
     // El admin que aprieta "Sincronizar" en la ficha de UN cliente quiere la
     // respuesta ahora: si el barrido automático del panel acababa de tomar el
     // candado, ese clic no releía nada y no mostraba el estado del proveedor.
@@ -3274,7 +3286,7 @@ serve(async (req: Request) => {
       if (completadasARevisar.length >= topeCompletadas) break
       if (sinCandado) { completadasARevisar.push(t); continue }
       const reciente = Date.now() - new Date(t.created_at).getTime() < 48 * 3600_000
-      const c = await reclamarCandado(db, `cs_devolucion:${t.id}`, reciente ? 5 * 60 : 30 * 60, null, 'coinsenda_devolucion')
+      const c = await reclamarCandado(db, `cs_devolucion:${t.id}`, reciente ? 10 * 60 : 60 * 60, null, 'coinsenda_devolucion')
       if (c === 'ok' || c === 'sin_tabla') completadasARevisar.push(t)
     }
     const out: Record<string, unknown>[] = []
@@ -3363,6 +3375,13 @@ serve(async (req: Request) => {
         }
         // El envío todavía puede estar terminando de confirmarse.
         if (edadS < 45) { out.push({ id: tx.id, result: 'muy_reciente' }); continue }
+        // Cada retiro en proceso se le pregunta a Coinsenda como mucho una vez
+        // cada 30 s (3 dic): la app del cliente pregunta cada 12 s durante 4
+        // minutos después de enviar, y releía TODOS sus envíos en proceso.
+        if (!caller.admin || barrido) {
+          const cp = await reclamarCandado(db, `cs_proc:${tx.id}`, 30, null, 'coinsenda_proceso')
+          if (cp !== 'ok' && cp !== 'sin_tabla') { out.push({ id: tx.id, result: 'still_processing' }); continue }
+        }
         const lr = await leerRetiro(cli, ref)
         if (!lr.ok) { out.push({ id: tx.id, result: 'consulta_fallida', ...(caller.admin ? { error: (lr as { error: string }).error } : {}) }); continue }
         if (!lr.existe) {
