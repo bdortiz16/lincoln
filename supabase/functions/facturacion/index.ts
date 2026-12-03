@@ -54,6 +54,7 @@ import { modelosDe, diaBogota, rangoDiaBogota, claveDiaria, leerClaveDiaria } fr
 import { mergeRaw } from '../_shared/raw-data.ts'
 import { igualSeguro } from '../_shared/admin-auth.ts'
 import { TIPOS_MANDANTE, validarDatosPersona, contraparteMandante, documentoCatalogo, customerByItemDe, etiquetaComprobante, msgSinTerceroPorItem, llevaTerceroPorItem, esRechazoDocumentSettings } from './mandante.ts'
+import { estadoSello, avisoSinEnviar, esErrorTimeout, MAX_INTENTOS_TIMEOUT, ESPERA_TIMEOUT_MS, type EstadoSello } from './sello.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_KEY  = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -530,6 +531,31 @@ async function ponerseAlDia(userId: string, opts: { tope?: number; hastaMs?: num
     const e = await emitir(Number(c.folio))
     if (e?.ok && e.estado === 'emitida') out.emitidos++
     else if (e && !e.ok) out.errores.push(String(e.error ?? 'error'))
+  }
+  // TIMEOUTS DE SIIGO (nov: 59 comprobantes quedaron en 'error' con un solo
+  // intento y nadie los reintentó; en Siigo algunos quedaron guardados sin
+  // enviar a la DIAN). Se reintentan solos, pasados 15 min y hasta
+  // MAX_INTENTOS_TIMEOUT intentos. Solo los que tienen el intento sin
+  // respuesta registrado (envioIncierto): el reintento busca primero en Siigo
+  // por la marca LC y, si ya está, la registra (y mira si fue a la DIAN) en
+  // vez de mandar otra.
+  if (hechos < tope && Date.now() < fin) {
+    const espera = new Date(Date.now() - ESPERA_TIMEOUT_MS).toISOString()
+    const { data: timeouts } = await db.from('comprobantes').select('folio, factura_error, intentos:factura_detalle->intentos')
+      .eq('user_id', userId).in('tipo', Object.keys(DISPARADORES))
+      .eq('factura_estado', 'error').lt('factura_intentos', MAX_INTENTOS_TIMEOUT)
+      .ilike('factura_error', '%no contestó a tiempo%')
+      .gte('emitido_at', desde).lt('factura_at', espera)
+      .order('emitido_at', { ascending: true }).limit(20)
+    for (const c of (timeouts ?? []) as any[]) {
+      if (hechos >= tope || Date.now() > fin) break
+      if (!esErrorTimeout(c.factura_error) || !envioIncierto({ intentos: c.intentos })) continue
+      hechos++
+      out.reintentados++
+      const e = await emitir(Number(c.folio))
+      if (e?.ok && e.estado === 'emitida') out.emitidos++
+      else if (e && !e.ok) out.errores.push(String(e.error ?? 'error'))
+    }
   }
   return out
 }
@@ -1181,6 +1207,22 @@ const REINTENTOS_DUPLICADO = 4
 // En la cola del lote, una duplicada se reintenta pasado este tiempo.
 const ESPERA_DUPLICADO_MS = 90_000
 
+// Al ADOPTAR una factura que ya estaba en Siigo (un intento anterior quedó
+// sin respuesta y se encontró por la marca LC): ¿fue a la DIAN? Con timeout,
+// Siigo a veces la deja guardada sin enviar (17 facturas de un cliente, nov).
+// La lista de búsqueda puede no traer el sello: entonces se pide el detalle
+// de esa factura, que sí lo trae en las enviadas. Si Siigo no contesta, no
+// se marca nada ('desconocido').
+async function selloDeAdoptada(token: string, partner: string, f: any): Promise<EstadoSello> {
+  const e = estadoSello(f?.stamp)
+  if (e !== 'desconocido' || f?.id == null) return e
+  const r = await siigo('GET', `/v1/invoices/${encodeURIComponent(String(f.id))}`, { token, partner, ms: 20000 })
+  if (!r.ok || !r.data || typeof r.data !== 'object') return 'desconocido'
+  return estadoSello(r.data.stamp, { selloEsperado: true })
+}
+// Lo que se guarda en factura_detalle según el sello de la adoptada.
+const marcaSello = (s: EstadoSello, f: any) => s === 'sin_enviar' ? { dian: 'sin_enviar', dian_status: f?.stamp?.status ?? null } : {}
+
 // ¿Un envío anterior de este comprobante pudo crear la factura sin que
 // Lincoin se enterara? Sin respuesta (0: se cortó a los 70 s), un error de
 // Siigo (5xx) o un "duplicado" (409, que puede ser la de este mismo
@@ -1566,12 +1608,13 @@ async function emitirSinSello(folio: number, opts: { forzar?: boolean; desdeCola
         const f0 = b.factura
         const numero0 = f0.name ?? (f0.number != null ? `${f0.prefix ?? ''}${f0.number}` : null) ?? String(f0.id ?? '')
         const { lote: _sale, a_medias: _am, ...restoD } = detD
+        const sello0 = await selloDeAdoptada(t.token, partner, f0)
         await marcar({
           factura_estado: 'emitida', factura_error: null, factura_tipo: 'FV', factura_proveedor: 'siigo',
           factura_id: f0.id != null ? String(f0.id) : null, factura_numero: numero0, factura_cufe: f0.stamp?.cufe ?? null, factura_url: f0.public_url ?? null,
-          factura_at: new Date().toISOString(), factura_detalle: { ...restoD, respuesta: f0, adoptada: true },
+          factura_at: new Date().toISOString(), factura_detalle: { ...restoD, respuesta: f0, adoptada: true, ...marcaSello(sello0, f0) },
         })
-        return { ok: true, estado: 'emitida', tipo: 'FV', numero: numero0, adoptada: true, aviso: 'Ya estaba emitida en Siigo: se registró esa, no se emitió otra.' }
+        return { ok: true, estado: 'emitida', tipo: 'FV', numero: numero0, adoptada: true, ...(sello0 === 'sin_enviar' ? { dian: 'sin_enviar' } : {}), aviso: sello0 === 'sin_enviar' ? avisoSinEnviar(numero0) : 'Ya estaba emitida en Siigo: se registró esa, no se emitió otra.' }
       }
     }
   } else if (!enCurso) {
@@ -1898,21 +1941,21 @@ async function resumenUtilidad(userId: string, desde: string, hasta: string): Pr
 // 'rechazada'), para mostrarla rechazada con «Volver a emitir». Una que
 // después queda aceptada se desmarca. Sin el dato del sello no se toca nada.
 const esRechazoDian = (st: unknown) => /reject|rechaz/i.test(String(st ?? ''))
-async function revisarDian(userId: string, dias = 10): Promise<{ revisadas: number; rechazadas: string[]; error?: string }> {
+async function revisarDian(userId: string, dias = 10): Promise<{ revisadas: number; rechazadas: string[]; sinEnviar: string[]; error?: string }> {
   // Cada empresa en SU Siigo (varias empresas, 20 nov).
   const emisoras = await leerEmisoras(userId)
   if (!emisoras.length) return revisarDianDe(userId, dias, 'principal', null)
-  const out = { revisadas: 0, rechazadas: [] as string[] }
+  const out = { revisadas: 0, rechazadas: [] as string[], sinEnviar: [] as string[] }
   const errores: string[] = []
   for (const em of ['principal', ...emisoras.map(e => e.id)]) {
     const r = await revisarDianDe(userId, dias, em, emisoras)
-    out.revisadas += r.revisadas; out.rechazadas.push(...r.rechazadas)
+    out.revisadas += r.revisadas; out.rechazadas.push(...r.rechazadas); out.sinEnviar.push(...r.sinEnviar)
     if (r.error) errores.push(`${await nombreEmisora(userId, em, emisoras)}: ${r.error}`)
   }
   return errores.length ? { ...out, error: errores.join(' · ') } : out
 }
-async function revisarDianDe(userId: string, dias: number, emisora: string, emisoras: Emisora[] | null): Promise<{ revisadas: number; rechazadas: string[]; error?: string }> {
-  const out = { revisadas: 0, rechazadas: [] as string[] }
+async function revisarDianDe(userId: string, dias: number, emisora: string, emisoras: Emisora[] | null): Promise<{ revisadas: number; rechazadas: string[]; sinEnviar: string[]; error?: string }> {
+  const out = { revisadas: 0, rechazadas: [] as string[], sinEnviar: [] as string[] }
   const cfg = await leerConfig(userId, emisora)
   if (!cfg) return out
   const { data: comps, error } = await db.from('comprobantes').select('folio, moneda, factura_estado, factura_id, factura_numero, factura_tipo, factura_detalle')
@@ -1926,19 +1969,48 @@ async function revisarDianDe(userId: string, dias: number, emisora: string, emis
   const partner = cfg.partner_id || 'Lincoin'
   const fecha = new Date(Date.now() - (dias + 1) * 86_400_000 - 5 * 3600_000).toISOString().slice(0, 10)
   const sello = new Map<string, any>()
+  // Las que vinieron en la lista (con o sin sello) y si la lista trae el
+  // sello de alguna: sin eso, que una no lo traiga no dice nada.
+  const listadas = new Set<string>()
+  let listaTraeSello = false
   for (let page = 1; page <= 10; page++) {
     const r = await siigo('GET', `/v1/invoices?date_start=${fecha}&page=${page}&page_size=100`, { token: t.token, partner, ms: 30000 })
     if (!r.ok) return { ...out, error: `No se pudieron leer las facturas de Siigo — ${motivoDe(r)}` }
     const res: any[] = Array.isArray(r.data?.results) ? r.data.results : Array.isArray(r.data) ? r.data : []
-    for (const f of res) if (f?.id != null && f.stamp) sello.set(String(f.id), f.stamp)
+    for (const f of res) {
+      if (f?.id == null) continue
+      listadas.add(String(f.id))
+      if (f.stamp && typeof f.stamp === 'object') { sello.set(String(f.id), f.stamp); if (estadoSello(f.stamp) === 'enviada') listaTraeSello = true }
+    }
     if (!res.length || page * 100 >= Number(r.data?.pagination?.total_results ?? 0)) break
   }
   for (const c of filas) {
-    const st = sello.get(String(c.factura_id))
+    const det = (c.factura_detalle ?? {}) as Record<string, any>
+    // GUARDADA SIN ENVIAR A LA DIAN (timeout de Siigo, nov): antes se
+    // saltaba porque no trae sello, y Contabilidad la mostraba emitida.
+    // Se marca factura_detalle.dian = 'sin_enviar'; cuando aparezca enviada
+    // se desmarca. Una que no vino en la lista no se toca.
+    if (!listadas.has(String(c.factura_id))) continue
+    let st = sello.get(String(c.factura_id))
+    let es = estadoSello(st, { selloEsperado: listaTraeSello })
+    // Sin sello en la lista: se confirma con el detalle de ESA factura antes
+    // de marcarla (la lista podría omitirlo en alguna).
+    if (es === 'sin_enviar' && !st) {
+      const r1 = await siigo('GET', `/v1/invoices/${encodeURIComponent(String(c.factura_id))}`, { token: t.token, partner, ms: 20000 })
+      if (!r1.ok || !r1.data || typeof r1.data !== 'object') continue
+      st = r1.data.stamp && typeof r1.data.stamp === 'object' ? r1.data.stamp : undefined
+      es = estadoSello(st, { selloEsperado: true })
+    }
+    if (es === 'sin_enviar') {
+      out.revisadas++
+      if (det.dian !== 'sin_enviar' && det.dian !== 'rechazada') await db.from('comprobantes').update({ factura_detalle: { ...det, dian: 'sin_enviar', dian_status: st?.status ?? null } }).eq('folio', c.folio).eq('factura_estado', 'emitida')
+      out.sinEnviar.push(String(c.factura_numero ?? c.factura_id))
+      continue
+    }
     if (!st) continue
     out.revisadas++
+    if (es === 'enviada' && det.dian === 'sin_enviar') { delete det.dian; await db.from('comprobantes').update({ factura_detalle: { ...det, dian_status: st.status ?? null } }).eq('folio', c.folio).eq('factura_estado', 'emitida') }
     const rech = esRechazoDian(st.status)
-    const det = (c.factura_detalle ?? {}) as Record<string, any>
     if (rech && det.dian !== 'rechazada') await db.from('comprobantes').update({ factura_detalle: { ...det, dian: 'rechazada', dian_status: st.status ?? null } }).eq('folio', c.folio).eq('factura_estado', 'emitida')
     else if (!rech && det.dian === 'rechazada') { const { dian: _d, ...resto } = det; await db.from('comprobantes').update({ factura_detalle: { ...resto, dian_status: st.status ?? null } }).eq('folio', c.folio).eq('factura_estado', 'emitida') }
     if (rech) out.rechazadas.push(String(c.factura_numero ?? c.factura_id))
@@ -2313,13 +2385,14 @@ async function emitirComisionSinSello(userId: string, txId: string, d: DatosComi
       const numero0 = f0.name ?? (f0.number != null ? `${f0.prefix ?? ''}${f0.number}` : null) ?? String(f0.id ?? '')
       const identF = String(f0.customer?.identification ?? identV)
       delete historia.intento
+      const sello0 = await selloDeAdoptada(t.token, partner, f0)
       await marcar({
         factura_estado: 'emitida', factura_error: null, factura_tipo: 'FV', factura_proveedor: 'siigo',
         factura_id: f0.id != null ? String(f0.id) : null, factura_numero: numero0, factura_cufe: f0.stamp?.cufe ?? null, factura_url: f0.public_url ?? null,
         factura_at: new Date().toISOString(),
-        factura_detalle: { respuesta: f0, adoptada: true, comision: { pct, comision, total: Number(f0.total) || totalV, cliente: { identification: identF, ...(identF === cp.identification ? { nombre: cp.nombre } : {}) } } },
+        factura_detalle: { respuesta: f0, adoptada: true, ...marcaSello(sello0, f0), comision: { pct, comision, total: Number(f0.total) || totalV, cliente: { identification: identF, ...(identF === cp.identification ? { nombre: cp.nombre } : {}) } } },
       })
-      return { ok: true, estado: 'emitida', tipo: 'FV', numero: numero0, adoptada: true, aviso: 'Ya estaba emitida en Siigo: se registró esa, no se emitió otra.' }
+      return { ok: true, estado: 'emitida', tipo: 'FV', numero: numero0, adoptada: true, ...(sello0 === 'sin_enviar' ? { dian: 'sin_enviar' } : {}), aviso: sello0 === 'sin_enviar' ? avisoSinEnviar(numero0) : 'Ya estaba emitida en Siigo: se registró esa, no se emitió otra.' }
     }
   }
   // CANDADO: dos clics (o el automático y uno a mano, o la cola) no pueden
@@ -2693,6 +2766,8 @@ async function registrarDeSiigo(userId: string, pedidas: any[], emisora = 'princ
     if ((Array.isArray(det.anteriores) ? det.anteriores : []).some((a: any) => String(a?.id) === p.id)) { errores.push(`${c.numero}: la factura ${f.name ?? p.id} es la anulada de este movimiento.`); continue }
     const numero = f.name ?? (f.number != null ? `${f.prefix ?? ''}${f.number}` : null) ?? p.id
     const { lote: _sale, intento: _int, ...resto } = det
+    // Es el detalle de la factura (GET /v1/invoices/{id}): trae el sello si fue a la DIAN.
+    const selloF = estadoSello(f?.stamp, { selloEsperado: true })
     const comision = det.comision || esMandato(cfg)
       ? { comision: { ...(det.comision ?? {}), total: Number(f.total) || det.comision?.total, cliente: { ...(det.comision?.cliente ?? {}), identification: String(f.customer?.identification ?? det.comision?.cliente?.identification ?? '') } } }
       : {}
@@ -2700,9 +2775,9 @@ async function registrarDeSiigo(userId: string, pedidas: any[], emisora = 'princ
       factura_estado: 'emitida', factura_error: null, factura_tipo: 'FV', factura_proveedor: 'siigo',
       factura_id: String(f.id), factura_numero: numero, factura_cufe: f.stamp?.cufe ?? null, factura_url: f.public_url ?? null,
       factura_at: new Date().toISOString(),
-      factura_detalle: { ...resto, respuesta: f, adoptada: true, adoptada_por: 'revision_duplicadas', ...comision, ...selloEmisora },
+      factura_detalle: { ...resto, respuesta: f, adoptada: true, adoptada_por: 'revision_duplicadas', ...marcaSello(selloF, f), ...comision, ...selloEmisora },
     }, q => q.eq('folio', c.folio).eq('user_id', userId), [(q: any) => q.is('factura_estado', null), (q: any) => q.in('factura_estado', ESTADOS_EMITIBLES)], 'folio')
-    if (u.tomado) registradas.push(`${c.numero} → ${numero}`)
+    if (u.tomado) registradas.push(`${c.numero} → ${numero}${selloF === 'sin_enviar' ? ' (guardada en Siigo SIN enviar a la DIAN: envíala desde Siigo Nube)' : ''}`)
     else errores.push(u.error ? `${c.numero}: no se pudo guardar (${u.error}).` : `${c.numero}: ya tiene factura o se está emitiendo; no se cambió.`)
   }
   return { ok: true, registradas, errores }
@@ -4681,6 +4756,22 @@ Deno.serve(async (req) => {
                 }
               } catch (e) { avisoSiigo = String((e as Error)?.message ?? e) }
             }
+            // Guardada en Siigo SIN enviar a la DIAN (timeout de Siigo, nov):
+            // se marca al ver el documento, y se desmarca cuando ya salió.
+            if (clase === 'FV' && c.factura_estado === 'emitida') {
+              const esG = estadoSello(g?.stamp, { selloEsperado: true })
+              const detS = (c.factura_detalle ?? {}) as Record<string, any>
+              if (esG === 'sin_enviar' && detS.dian !== 'sin_enviar' && detS.dian !== 'rechazada') {
+                const det = { ...detS, dian: 'sin_enviar', dian_status: g?.stamp?.status ?? null }
+                await db.from('comprobantes').update({ factura_detalle: det }).eq('folio', c.folio).then(() => {}, () => {})
+                c.factura_detalle = det
+              } else if (esG === 'enviada' && detS.dian === 'sin_enviar') {
+                const { dian: _d, ...resto } = detS
+                const det = { ...resto, dian_status: g?.stamp?.status ?? null }
+                await db.from('comprobantes').update({ factura_detalle: det }).eq('folio', c.folio).then(() => {}, () => {})
+                c.factura_detalle = det
+              }
+            }
             // Rechazado por la DIAN: pedir el detalle del rechazo.
             if (/reject|rechaz|error|fail/i.test(String(d.stamp?.status ?? ''))) {
               const re = await siigo('GET', `${rutaDoc}/${encodeURIComponent(String(c.factura_id))}/stamp/errors`, { token: t.token, partner })
@@ -4758,6 +4849,7 @@ Deno.serve(async (req) => {
           ajuste: motivoAj,
           // Rechazada por la DIAN: se corrige y se reenvía la misma factura.
           rechazada_dian: c.factura_estado === 'emitida' && clase === 'FV' && c.factura_detalle?.dian === 'rechazada',
+          sin_enviar_dian: c.factura_estado === 'emitida' && clase === 'FV' && c.factura_detalle?.dian === 'sin_enviar',
           reemision: !mismaEmpresa && !motivoAj &&!(esMandato(cfg) && !SALIDAS.includes(String(c.tipo ?? ''))) && (c.factura_estado === 'anulada' || (c.factura_estado === 'error' && Array.isArray(c.factura_detalle?.anteriores) && c.factura_detalle.anteriores.length > 0)) && c.factura_detalle?.comision?.cliente?.identification ? (() => {
             const monto = Number(String(c.monto ?? '0').replace(/,/g, '')) || 0
             const pct = Number(c.factura_detalle.comision.pct) || 0

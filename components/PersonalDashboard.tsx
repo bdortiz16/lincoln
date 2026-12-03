@@ -4711,6 +4711,16 @@ export const PersonalDashboard: React.FC<PersonalDashboardProps> = ({ onLogout }
                   {doc.estado === 'emitida' && !doc.pdf_api && (
                     <p style={{ marginTop: 10, fontSize: 11, color: '#878E88', lineHeight: 1.45 }}>El PDF del documento soporte no lo entrega Siigo por API. Se descarga en Siigo Nube: Compras → Documento soporte → {doc.numero ?? ''} → Imprimir o descargar.</p>
                   )}
+                  {/* Siigo la dejó guardada sin enviarla a la DIAN (no
+                      contestó a tiempo al crearla). */}
+                  {doc.estado === 'emitida' && doc.sin_enviar_dian && (
+                    <div style={{ marginTop: 10, border: '1px solid rgba(251,191,36,0.35)', borderRadius: 10, background: 'rgba(251,191,36,0.06)', padding: '10px 12px' }}>
+                      <p style={{ fontSize: 11.5, fontWeight: 700, color: '#FBBF24' }}>Guardada en Siigo sin enviar a la DIAN</p>
+                      <p style={{ fontSize: 11.5, color: '#F4F4F2', marginTop: 4, lineHeight: 1.5 }}>
+                        La factura {doc.numero ?? ''} existe en Siigo pero no se validó ante la DIAN. Envíala desde Siigo Nube → Ventas → Facturas → {doc.numero ?? 'la factura'} → «Enviar a la DIAN». No la vuelvas a emitir: sería un duplicado. Al enviarla, Siigo le pone la fecha del día.
+                      </p>
+                    </div>
+                  )}
                   {/* Emitida con el cálculo viejo (terceros = monto − comisión) y
                       todavía sin nota crédito en Siigo. */}
                   {mal && (

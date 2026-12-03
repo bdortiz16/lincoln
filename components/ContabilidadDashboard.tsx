@@ -2207,6 +2207,21 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
                         // muestra el documento completo (estado DIAN,
                         // CUFE/CUDS, ítems, PDF). Si Siigo dio un enlace
                         // público, además se abre directo.
+                        // Guardada en Siigo SIN enviar a la DIAN (Siigo no
+                        // contestó a tiempo y la dejó guardada): existe, no se
+                        // vuelve a emitir; se envía desde Siigo Nube.
+                        if (fa.estado === 'emitida' && fa.dian === 'sin_enviar') return (
+                          <span className="flex items-center flex-wrap" style={{ gap: 6 }}>
+                            <button onClick={() => onVerMovimiento?.(a.tx)} title="Guardada en Siigo sin enviar a la DIAN · ver el documento"
+                              style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, color: '#FBBF24', background: 'transparent', border: 'none', padding: 0, cursor: onVerMovimiento ? 'pointer' : 'default', textDecoration: 'underline', textUnderlineOffset: 3 }}>
+                              {rotulo}{fa.numero ?? 'factura'}
+                            </button>
+                            {fa.url && <a href={fa.url} target="_blank" rel="noopener noreferrer" title="Abrir en Siigo" style={{ color: C.sub, fontSize: 11 }}>↗</a>}
+                            <span style={{ color: '#FBBF24', fontWeight: 700, fontSize: 11 }}>sin enviar a la DIAN</span>
+                            <span style={{ fontSize: 10.5, color: C.tenue, whiteSpace: 'normal', maxWidth: 260, lineHeight: 1.35 }}>Envíala desde Siigo Nube → Ventas → Facturas → «Enviar a la DIAN». No la vuelvas a emitir.</span>
+                            {variasEmpresas && <span style={{ fontSize: 10.5, color: C.tenue, whiteSpace: 'normal', maxWidth: 210 }}>{empresaDeFolio(f)}</span>}
+                          </span>
+                        );
                         // Rechazada por la DIAN: se ve así, con «Volver a emitir».
                         if (fa.estado === 'emitida' && fa.dian === 'rechazada') return (
                           <span className="flex items-center flex-wrap" style={{ gap: 6 }}>
