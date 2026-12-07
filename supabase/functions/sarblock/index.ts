@@ -396,8 +396,29 @@ async function lanzar(uid: string, d: { documento: string; tipoDocumento: string
   // ese beneficiario, "Volver a consultar", Cumplimiento) la reverifica. Las
   // que bloquean no llegan aquí desde el envío: mouv-proxy las deja como
   // están para que el bloqueo no se pierda.
+  // Un NIT: la ficha nueva va por los 9 dígitos base; la de la época de
+  // TusDatos quedó por el número con DV y, si no se archiva, la pantalla, el
+  // envío y la bandeja siguen leyendo el veredicto viejo.
+  // `respetarBloqueo`: al REUTILIZAR la de Sarblock (sin consulta nueva) no
+  // se archiva una con DV que bloquea; eso lo resuelve Cumplimiento.
+  const archivarLaConDv = async (respetarBloqueo = false) => {
+    const conDv = soloDigitos(d.documento)
+    const vieja = conDv && conDv !== doc ? raw?.tusdatos?.beneficiarios?.[conDv] : null
+    if (!vigenteF(vieja) || vieja?.proveedor === 'sarblock') return
+    const bloquea = vieja.estado === 'finalizado' && (String(vieja.categoria ?? '') === 'alto' || vieja.operable === false || vieja.nombreCoincide === false || vieja.documentoVigente === false)
+    if (respetarBloqueo && bloquea) return
+    await guardarFicha(uid, conDv, { ...vieja, estado: 'archivado', archivadoAt: new Date().toISOString(), motivoArchivo: `reemplazada por la consulta de Sarblock del NIT ${doc}` })
+    await auditar('sarblock.ficha_con_dv_archivada', { userId: uid, documento: conDv, nit: doc })
+  }
   if (deTusdatos && !forzada) await auditar('sarblock.reverifica_tusdatos', { userId: uid, documento: doc, categoriaAnterior: previa?.categoria ?? null, estadoAnterior: previa?.estado ?? null })
   if (!forzada && !deTusdatos && previa && previa.estado !== 'error' && previa.estado !== 'archivado' && previa.estado !== 'documento_invalido') {
+    // 7 dic: un NIT con la ficha de Sarblock ya hecha (9 dígitos) y otra de
+    // la época de TusDatos con el DV pegado, más reciente. El envío tomaba la
+    // más reciente (la de TusDatos), pedía reverificar, aquí se reutilizaba la
+    // de Sarblock sin tocar la otra, y el envío volvía a frenar: «estamos
+    // actualizando la verificación» en cada intento, para siempre. Al
+    // reutilizar se archiva la del DV, igual que con una consulta nueva.
+    if (previa.proveedor === 'sarblock' && previa.estado === 'finalizado') await archivarLaConDv(true)
     // Se volvió a inscribir con OTRO nombre (p. ej. para corregirlo): el
     // nombre se compara otra vez contra el oficial desde la consulta ya
     // pagada, sin llamar a Sarblock. Antes la ficha quedaba con el nombre
@@ -426,16 +447,6 @@ async function lanzar(uid: string, d: { documento: string; tipoDocumento: string
   // Lincoin Risk: otra cuenta ya consultó a esta persona en los últimos 90
   // días. Se reutiliza sin costo (y no cuenta para el tope); el nombre se
   // compara contra el oficial con lo que escribió ESTA cuenta.
-  // Un NIT: la ficha nueva va por los 9 dígitos base; la de la época de
-  // TusDatos quedó por el número con DV y, si no se archiva, la pantalla, el
-  // envío y la bandeja siguen leyendo el veredicto viejo.
-  const archivarLaConDv = async () => {
-    const conDv = soloDigitos(d.documento)
-    const vieja = conDv && conDv !== doc ? raw?.tusdatos?.beneficiarios?.[conDv] : null
-    if (!vigenteF(vieja)) return
-    await guardarFicha(uid, conDv, { ...vieja, estado: 'archivado', archivadoAt: new Date().toISOString(), motivoArchivo: `reemplazada por la consulta de Sarblock del NIT ${doc}` })
-    await auditar('sarblock.ficha_con_dv_archivada', { userId: uid, documento: conDv, nit: doc })
-  }
   const enPadron = forzada ? null : await padronBuscar(db, d.tipoDocumento, doc)
   if (enPadron) {
     const ficha = fichaParaCuenta(enPadron.ficha, d.nombre, { documento: doc, tipoDocumento: d.tipoDocumento, dePadron: true, padronAt: enPadron.consultado_at })
