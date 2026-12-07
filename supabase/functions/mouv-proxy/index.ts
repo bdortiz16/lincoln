@@ -20,7 +20,6 @@
 //   Valores en CENTAVOS. Ver mouvPayout. ACH (ACH · Cuenta 1, desde el
 //   22 nov) con la forma de la doc oficial: _shared/mouv-ach.ts.
 // ─────────────────────────────────────────────
-import { serve } from 'https://deno.land/std@0.192.0/http/server.ts'
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { mergeRaw } from '../_shared/raw-data.ts'
 import { codigoBancoCo } from '../_shared/cuenta-finity.ts'
@@ -2461,7 +2460,11 @@ function requireOwner(caller: { userId: string | null; admin: boolean; viaJwt: b
 const ESTADO_RECAUDO_PAGADO = new Set(['APPROVED', 'APROBADO', 'APROBADA', 'COMPLETED', 'COMPLETADO', 'COMPLETADA', 'SUCCESS', 'SUCCEEDED', 'SUCCESSFUL', 'PAID', 'PAGADO', 'PAGADA', 'CONFIRMED', 'CONFIRMADO', 'CONFIRMADA', 'ACCEPTED', 'ACEPTADO', 'ACEPTADA'])
 const ESTADO_RECAUDO_FALLIDO = new Set(['REJECTED', 'RECHAZADO', 'RECHAZADA', 'DECLINED', 'FAILED', 'FALLIDO', 'FALLIDA', 'CANCELED', 'CANCELLED', 'CANCELADO', 'CANCELADA', 'EXPIRED', 'EXPIRADO', 'EXPIRADA', 'VENCIDO', 'VENCIDA', 'ERROR'])
 
-serve(async (req: Request) => {
+// Deno.serve y no el `serve` de deno.land/std: el 7 dic el despliegue de esta
+// función falló 5 veces seguidas porque deno.land respondió 429 al bajar ese
+// import. Las demás funciones ya usan Deno.serve; con esto ninguna depende de
+// deno.land para desplegarse.
+Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
 
   // La vigilancia de Finity no usa Mouv: sin esta excepción, faltar la llave
