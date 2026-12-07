@@ -812,6 +812,16 @@ const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => v
     const [subiendo, setSubiendo] = useState(false);
     const finRef = useRef<HTMLDivElement | null>(null);
     const fileRef = useRef<HTMLInputElement | null>(null);
+    // CELULAR (7 dic, pedido del dueño): las dos mitades —la operación y el
+    // chat— iban apiladas en una caja del 94 % de alto, cada una con su propio
+    // scroll: a cada una le tocaba una franja y la X quedaba en la mitad de la
+    // pantalla. En el celular ahora es pantalla completa con dos pestañas.
+    // Sin elegir: un cierre vivo abre en el chat (ahí están los botones); uno
+    // terminado, en la operación. En escritorio no cambia nada.
+    const [pestana, setPestana] = useState<null | 'operacion' | 'chat'>(null);
+    const pestanaVista: 'operacion' | 'chat' = pestana ?? (cierre && !['completada', 'cancelada', 'anulada'].includes(String(cierre.status)) ? 'chat' : 'operacion');
+    // Al pasar al chat, al último mensaje (oculto no se podía desplazar).
+    useEffect(() => { if (pestanaVista === 'chat') finRef.current?.scrollIntoView(); }, [pestanaVista]);
 
     const cargar = useCallback(async () => {
         const r = await callMesa('detalle', { id });
@@ -937,22 +947,57 @@ const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => v
     const verbo = cierre.side === 'vende_usdt' ? 'Vende' : 'Compra';
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3" style={{ background: 'rgba(0,0,0,0.72)', fontFamily: "'Archivo', system-ui, sans-serif" }} onClick={onClose}>
-            <div className="w-full max-w-5xl max-h-[94vh] overflow-hidden flex flex-col md:flex-row"
-                style={{ background: FONDO, border: `1px solid ${BORDE2}`, borderRadius: 18, boxShadow: '0 24px 70px rgba(0,0,0,0.6)' }}
+        <div className="fixed inset-0 z-50 flex items-stretch md:items-center justify-center p-0 md:p-3" style={{ background: 'rgba(0,0,0,0.72)', fontFamily: "'Archivo', system-ui, sans-serif" }} onClick={onClose}>
+            <div className="w-full max-w-5xl h-[100dvh] md:h-auto md:max-h-[94vh] overflow-hidden flex flex-col md:flex-row rounded-none md:rounded-[18px] md:border"
+                style={{ background: FONDO, borderColor: BORDE2, boxShadow: '0 24px 70px rgba(0,0,0,0.6)', paddingBottom: 'env(safe-area-inset-bottom)' }}
                 onClick={e => e.stopPropagation()}>
 
+                {/* ── Celular: barra fija con qué cierre es, la X y las pestañas ── */}
+                <div className="md:hidden" style={{ flexShrink: 0, background: PANEL, borderBottom: `1px solid ${BORDE}`, paddingTop: 'env(safe-area-inset-top)' }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, padding: '12px 12px 8px 16px' }}>
+                        <div style={{ minWidth: 0 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                                <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12, color: TXT2 }}>{cierre.ref}</span>
+                                <Pill estado={cierre.status} />
+                            </div>
+                            <p style={{ fontSize: 13, color: TXT, marginTop: 6, lineHeight: 1.35 }}>
+                                <b>{verbo} {nf(cierre.from_amount)} {cierre.from_currency}</b>
+                                <span style={{ color: TXT2 }}> · recibe </span>
+                                <b style={{ color: VERDE }}>{cierre.to_amount != null ? `${nf(cierre.to_amount, decDe(cierre.to_currency))} ${cierre.to_currency}` : 'a cotizar'}</b>
+                            </p>
+                        </div>
+                        <button onClick={onClose} aria-label="Cerrar"
+                            style={{ flexShrink: 0, width: 40, height: 40, borderRadius: 10, color: TXT, background: 'rgba(255,255,255,0.06)', border: `1px solid ${BORDE2}`, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <X size={18} />
+                        </button>
+                    </div>
+                    <div role="tablist" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, padding: '0 12px 10px' }}>
+                        {([['operacion', 'Operación'], ['chat', `Chat${msgs.length ? ` · ${msgs.length}` : ''}`]] as const).map(([k, t]) => {
+                            const activa = pestanaVista === k;
+                            return (
+                                <button key={k} role="tab" aria-selected={activa} onClick={() => setPestana(k)}
+                                    style={{ padding: '9px 0', borderRadius: 10, fontSize: 13, fontWeight: 700, fontFamily: 'inherit',
+                                        color: activa ? '#0C0E0D' : TXT2, background: activa ? TXT : 'transparent', border: `1px solid ${activa ? TXT : BORDE2}` }}>
+                                    {t}
+                                </button>
+                            );
+                        })}
+                    </div>
+                </div>
+
                 {/* ── Izquierda: la operación ── */}
-                <div className="md:w-[46%] flex flex-col overflow-auto" style={{ borderRight: `1px solid ${BORDE}` }}>
-                    <div style={{ padding: '18px 20px', borderBottom: `1px solid ${BORDE}` }}>
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className={`${pestanaVista === 'operacion' ? 'flex' : 'hidden'} md:flex flex-1 md:flex-none md:w-[46%] min-h-0 flex-col overflow-auto`} style={{ borderRight: `1px solid ${BORDE}` }}>
+                    {/* En el celular la referencia, el estado y los montos ya están en
+                        la barra de arriba: este bloque solo queda si hay plazo. */}
+                    <div className={cierre.status === 'esperando_pago' && cierre.vence_at ? '' : 'hidden md:block'} style={{ padding: '18px 20px', borderBottom: `1px solid ${BORDE}` }}>
+                        <div className="hidden md:flex items-center justify-between gap-2 flex-wrap">
                             <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: 12.5, color: TXT2 }}>{cierre.ref}</span>
                             <Pill estado={cierre.status} />
                         </div>
-                        <p style={{ fontSize: 22, fontWeight: 800, color: TXT, marginTop: 12, letterSpacing: '-0.5px', lineHeight: 1.25 }}>
+                        <p className="hidden md:block" style={{ fontSize: 22, fontWeight: 800, color: TXT, marginTop: 12, letterSpacing: '-0.5px', lineHeight: 1.25 }}>
                             {verbo} {nf(cierre.from_amount)} {cierre.from_currency}
                         </p>
-                        <p style={{ fontSize: 13.5, color: TXT2, marginTop: 3 }}>
+                        <p className="hidden md:block" style={{ fontSize: 13.5, color: TXT2, marginTop: 3 }}>
                             recibe <b style={{ color: VERDE }}>{cierre.to_amount != null ? `${nf(cierre.to_amount, decDe(cierre.to_currency))} ${cierre.to_currency}` : 'a cotizar'}</b>
                         </p>
                         {cierre.status === 'esperando_pago' && cierre.vence_at && (
@@ -1156,7 +1201,7 @@ const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => v
                 </div>
 
                 {/* ── Derecha: hilo + acciones ── */}
-                <div className="md:w-[54%] flex flex-col min-h-0" style={{ background: PANEL }}>
+                <div className={`${pestanaVista === 'chat' ? 'flex' : 'hidden'} md:flex flex-1 md:flex-none md:w-[54%] flex-col min-h-0`} style={{ background: PANEL }}>
                     <div style={{ padding: '14px 18px', borderBottom: `1px solid ${BORDE}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                             <MessageSquare size={15} style={{ color: TXT3, flexShrink: 0 }} />
@@ -1166,7 +1211,8 @@ const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => v
                                 {cierre.tomada_at ? (mia ? `Atiendes tú · ${cierre.tomada_por_nom ?? 'la mesa'}` : `Atiende ${cierre.tomada_por_nom ?? 'otro operador'}`) : 'Sin tomar'}
                             </span>
                         </div>
-                        <button onClick={onClose} className="transition-colors hover:bg-white/[0.07]"
+                        {/* En el celular la X está en la barra de arriba. */}
+                        <button onClick={onClose} aria-label="Cerrar" className="hidden md:inline-flex transition-colors hover:bg-white/[0.07]"
                             style={{ padding: 6, borderRadius: 8, color: TXT2, flexShrink: 0, background: 'transparent', border: 'none' }}>
                             <X size={17} />
                         </button>
@@ -1328,7 +1374,9 @@ const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => v
                                     </div>
                                 )}
 
-                                <div className="flex flex-col sm:flex-row" style={{ gap: 8 }}>
+                                {/* Lado a lado también en el celular: apilados se comían
+                                    el alto del chat. */}
+                                <div className="flex flex-row" style={{ gap: 8 }}>
                                     <button
                                         onClick={() => {
                                             if (!cierre.rate_final) { setAviso('Fija la tasa final antes de completar.'); return; }
@@ -1384,10 +1432,10 @@ const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => v
                     {!viva && (
                         <div style={{ padding: '14px 18px', borderTop: `1px solid ${BORDE}`, fontSize: 12, color: TXT3, lineHeight: 1.5 }}>
                             {cierre.status === 'completada'
-                                ? <>Completado el {fecha(cierre.completada_at)}. El hilo queda como registro.</>
+                                ? <>Completado el {fecha(cierre.completada_at)} · el hilo queda como registro.</>
                                 : cierre.status === 'anulada'
-                                    ? <>Anulado el {fecha(cierre.cancelada_at)}{cierre.motivo_cierre ? ` — ${cierre.motivo_cierre}` : ''}. Se descontó lo acreditado.</>
-                                    : <>Cancelado el {fecha(cierre.cancelada_at)}{cierre.motivo_cierre ? ` — ${cierre.motivo_cierre}` : ''}.</>}
+                                    ? <>Anulado el {fecha(cierre.cancelada_at)}{cierre.motivo_cierre ? ` — ${cierre.motivo_cierre}` : ''} · se descontó lo acreditado.</>
+                                    : <>Cancelado el {fecha(cierre.cancelada_at)}{cierre.motivo_cierre ? ` — ${cierre.motivo_cierre}` : ''}</>}
                             {/* Completado por error (un comprobante que no era el
                                 envío, otro monto): se deshace descontando lo que
                                 se acreditó. Antes no había cómo y quedaba a mano. */}
