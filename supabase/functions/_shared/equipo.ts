@@ -59,7 +59,7 @@ export const PERMISOS_POR_ROL: Record<Rol, Set<string>> = {
 // Seguridad y Configuración no son casillas: siguen siendo del dueño.
 export const FUNCIONES_VALIDAS = [
   'dashboard', 'clientes', 'billetera', 'tesoreria', 'lincoin', 'otc',
-  'coinsenda', 'fallos', 'reportes', 'contabilidad', 'cumplimiento', 'api',
+  'coinsenda', 'coinsenda_llave', 'fallos', 'reportes', 'contabilidad', 'cumplimiento', 'api',
 ] as const
 export type Funcion = typeof FUNCIONES_VALIDAS[number]
 
@@ -73,6 +73,13 @@ export const PERMISOS_POR_FUNCION: Record<Funcion, string[]> = {
   lincoin:      ['fn.lincoin'],
   otc:          ['fn.otc'],
   coinsenda:    ['fn.coinsenda'],
+  // La llave con la que Lincoin firma ante Coinsenda: verla, generar otra y
+  // probar la conexión. Casilla aparte (7 dic): la del tablero no la da,
+  // porque una llave nueva deja la cuenta sin enviar hasta registrarla allá.
+  // Se pidió para que quien hace el mantenimiento pudiera cambiarla cuando
+  // Coinsenda rechazó la firma de la Cuenta 4 y pidió una nueva. El correo
+  // de la cuenta y encender o apagar sus envíos siguen siendo del dueño.
+  coinsenda_llave: ['fn.coinsenda_llave'],
   fallos:       ['fn.fallos'],
   reportes:     ['fn.reportes'],
   contabilidad: ['fn.contabilidad'],

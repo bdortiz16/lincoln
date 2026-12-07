@@ -6532,7 +6532,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
                   <AdminGasFreeSection />
                 </>)}
                 {activeTab === 'otcConfig' && <AdminContabilidad key={entradaConta} />}
-                {activeTab === 'coinsenda' && <AdminCoinsenda soloTablero={!esDueno} />}
+                {activeTab === 'coinsenda' && <AdminCoinsenda soloTablero={!esDueno} llaveColaborador={esColaborador && funcionesSet.has('coinsenda_llave')} />}
                 {activeTab === 'otcCierres' && <AdminOtcCierres />}
                 {activeTab === 'apiExterna' && <AdminApiExterna />}
                 {activeTab === 'fallos' && renderFallos()}
