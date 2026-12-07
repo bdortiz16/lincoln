@@ -1903,7 +1903,7 @@ const CLAVES_CONFIG_DEL_SERVIDOR = ['cuenta3', 'cuenta4', 'treasuryAccounts']
 const NOMBRE_FUNCION: Record<string, string> = {
   dashboard: 'Dashboard', clientes: 'Clientes', billetera: 'Billetera (cargues)',
   tesoreria: 'Tesorería', lincoin: 'Lincoin (utilidades)', otc: 'Cierres OTC',
-  coinsenda: 'Coinsenda', fallos: 'Fallos', reportes: 'Reportes',
+  coinsenda: 'Coinsenda', coinsenda_llave: 'Conexión de Coinsenda', fallos: 'Fallos', reportes: 'Reportes',
   contabilidad: 'Contabilidad', cumplimiento: 'Cumplimiento',
 }
 
@@ -2287,12 +2287,17 @@ const PERMISO_DE_ACCION: Record<string, string | string[]> = {
   caja_llaves_get: ['plata.ver', 'tesoreria', 'fn.lincoin'],
   coinsenda_bolsa: ['plata.ver', 'tesoreria', 'fn.billetera', 'fn.tesoreria', 'fn.lincoin', 'fn.coinsenda'],
   coinsenda_dashboard: ['plata.ver', 'tesoreria', 'fn.coinsenda'],
-  // La llave de cada cuenta (casilla «Llave de Coinsenda»). Generar pide el
-  // código 2FA en la misma operación y queda en la auditoría con quién fue.
+  // La conexión de cada cuenta (casilla «Conexión de Coinsenda»): llave,
+  // correo, prueba e interruptores. Cada cambio pide el código 2FA en la
+  // misma operación (ACCIONES_CON_CODIGO o requireAdminOtp) y queda en la
+  // auditoría con quién fue.
   coinsenda_llave_estado: 'fn.coinsenda_llave',
   coinsenda_llave_generar: 'fn.coinsenda_llave',
   coinsenda_config_get: 'fn.coinsenda_llave',
   coinsenda_probar: 'fn.coinsenda_llave',
+  coinsenda_config_guardar: 'fn.coinsenda_llave',
+  coinsenda_cuenta_set: 'fn.coinsenda_llave',
+  coinsenda_cuenta3_set: 'fn.coinsenda_llave',
   caja_enviar_empresa: ['tesoreria', 'fn.lincoin'],
   caja_envio_estado: ['tesoreria', 'fn.lincoin'],
   tesoreria_detalle: ['plata.ver', 'tesoreria', 'fn.tesoreria'],

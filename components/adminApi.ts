@@ -113,7 +113,7 @@ export const FUNCIONES: { id: string; nombre: string; que: string }[] = [
   { id: 'lincoin',      nombre: 'Lincoin',      que: 'Utilidades y movimientos de Lincoin.' },
   { id: 'otc',          nombre: 'Cierres OTC',  que: 'La mesa OTC: cierres con los clientes.' },
   { id: 'coinsenda',    nombre: 'Coinsenda',    que: 'Tablero y envíos de las cuentas 3 y 4.' },
-  { id: 'coinsenda_llave', nombre: 'Llave de Coinsenda', que: 'Ver y generar la llave de las cuentas 3 y 4, y probar la conexión (con su código 2FA). Necesita también Coinsenda. El correo de cada cuenta y encender o apagar sus envíos siguen siendo del dueño.' },
+  { id: 'coinsenda_llave', nombre: 'Conexión de Coinsenda', que: 'La conexión de las cuentas 3 y 4: generar la llave, el correo, probar la conexión y encender o apagar sus envíos (cada cambio con su código 2FA). Necesita también Coinsenda.' },
   { id: 'fallos',       nombre: 'Fallos',       que: 'Envíos con problema y su conciliación.' },
   { id: 'reportes',     nombre: 'Reportes',     que: 'Reportes y descargas.' },
   { id: 'contabilidad', nombre: 'Contabilidad', que: 'Tablero contable y facturación.' },

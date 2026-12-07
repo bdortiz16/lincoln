@@ -60,15 +60,15 @@ const estadoConexion = (c: { configurada: boolean; ultimaPrueba: { ok: boolean }
 type Vista = 'tablero' | Cuenta;
 
 // soloTablero: para quien no es dueño (colaboradores y roles fijos). La
-// conexión de cada cuenta (llave, correo, interruptores) es solo del dueño:
+// conexión de cada cuenta (llave, correo, interruptores) es del dueño y de
+// quien tenga la casilla «Conexión de Coinsenda». A los demás
 // el servidor la niega, así que ni se ofrece — antes abrir "Cuenta 3" le
 // mostraba a esa persona una pantalla llena de "permiso denegado".
 //
-// llaveColaborador: el colaborador con la casilla «Llave de Coinsenda» ve
-// también las pestañas de cada cuenta, pero en ellas solo la llave y la
-// prueba de conexión; el correo y los interruptores siguen siendo del dueño.
+// llaveColaborador: el colaborador con la casilla «Conexión de Coinsenda» ve
+// las pestañas de cada cuenta completas, como el dueño (cada cambio con su
+// código 2FA; el servidor lo exige igual).
 export const AdminCoinsenda: React.FC<{ soloTablero?: boolean; llaveColaborador?: boolean }> = ({ soloTablero: soloTableroProp = false, llaveColaborador = false }) => {
-  const soloLlave = soloTableroProp && llaveColaborador;
   const soloTablero = soloTableroProp && !llaveColaborador;
   const [vista, setVista] = useState<Vista>('tablero');
   const [d, setD] = useState<Tablero | null>(null);
@@ -132,7 +132,7 @@ export const AdminCoinsenda: React.FC<{ soloTablero?: boolean; llaveColaborador?
         </>
       ) : (
         // key: cada cuenta arranca limpia (sin el formulario abierto de la otra).
-        <PanelCuenta key={vista} cuenta={vista} datos={datosDe(vista)} onCambio={cargar} soloLlave={soloLlave} />
+        <PanelCuenta key={vista} cuenta={vista} datos={datosDe(vista)} onCambio={cargar} />
       )}
     </div>
   );
@@ -296,7 +296,7 @@ const TableroVista: React.FC<{ d: Tablero | null; cargando: boolean; error: stri
 };
 
 // ── Una cuenta: llave, conexión e interruptores ─────────────────────────
-const PanelCuenta: React.FC<{ cuenta: Cuenta; datos: CuentaTablero | null; onCambio: () => void; soloLlave?: boolean }> = ({ cuenta, datos, onCambio, soloLlave = false }) => {
+const PanelCuenta: React.FC<{ cuenta: Cuenta; datos: CuentaTablero | null; onCambio: () => void }> = ({ cuenta, datos, onCambio }) => {
   const [cargando, setCargando] = useState(true);
   const [llave, setLlave] = useState<Llave | null>(null);
   const [desdeSecreto, setDesdeSecreto] = useState(false);
@@ -310,7 +310,7 @@ const PanelCuenta: React.FC<{ cuenta: Cuenta; datos: CuentaTablero | null; onCam
     setCargando(true);
     const r = await pedirAdmin({ action: 'coinsenda_llave_estado', cuenta }).catch(() => null);
     if (r?.ok) { setLlave(r.llave ?? null); setDesdeSecreto(!!r.desdeSecreto); setError(null); }
-    else setError(r?.permisoDenegado ? 'Solo el dueño puede ver y generar las llaves de Coinsenda.' : (r?.error ?? 'No se pudo leer la llave.'));
+    else setError(r?.permisoDenegado ? 'Tu usuario no tiene la casilla «Conexión de Coinsenda». Pídesela al dueño en Equipo.' : (r?.error ?? 'No se pudo leer la llave.'));
     setCargando(false);
   };
   useEffect(() => { cargar(); }, []);
@@ -450,7 +450,7 @@ const PanelCuenta: React.FC<{ cuenta: Cuenta; datos: CuentaTablero | null; onCam
         )}
       </div>
 
-      {!error && <Conexion cuenta={cuenta} hayLlave={!!llave || desdeSecreto} onCambio={onCambio} soloLlave={soloLlave} />}
+      {!error && <Conexion cuenta={cuenta} hayLlave={!!llave || desdeSecreto} onCambio={onCambio} />}
     </div>
   );
 };
@@ -480,7 +480,7 @@ const VerDetalle: React.FC<{ v: unknown }> = ({ v }) => {
   );
 };
 
-const Conexion: React.FC<{ cuenta: Cuenta; hayLlave: boolean; onCambio: () => void; soloLlave?: boolean }> = ({ cuenta, hayLlave, onCambio, soloLlave = false }) => {
+const Conexion: React.FC<{ cuenta: Cuenta; hayLlave: boolean; onCambio: () => void }> = ({ cuenta, hayLlave, onCambio }) => {
   const [email, setEmail] = useState<string | null>(null);
   const [borrador, setBorrador] = useState('');
   const [editando, setEditando] = useState(false);
@@ -545,9 +545,7 @@ const Conexion: React.FC<{ cuenta: Cuenta; hayLlave: boolean; onCambio: () => vo
       </p>
 
       <p style={{ ...ROT, margin: '14px 0 6px' }}>CORREO DE LA CUENTA</p>
-      {soloLlave ? (
-        <span style={{ fontSize: 13.5, fontWeight: 600, color: email ? C.text : C.sub }}>{email ?? 'Sin guardar: lo guarda el dueño.'}</span>
-      ) : !editando && email ? (
+      {!editando && email ? (
         <div className="flex items-center" style={{ gap: 10, flexWrap: 'wrap' }}>
           <span style={{ fontSize: 13.5, fontWeight: 600 }}>{email}</span>
           <button style={{ ...btnSec, padding: '5px 11px', color: C.sub }} onClick={() => { setEditando(true); setMsg(null); }}>Cambiar</button>
@@ -652,7 +650,7 @@ const Conexion: React.FC<{ cuenta: Cuenta; hayLlave: boolean; onCambio: () => vo
       </div>
     </div>
 
-    {!soloLlave && <div style={tarjeta}>
+    <div style={tarjeta}>
       <p style={{ fontSize: 14.5, fontWeight: 700, margin: 0 }}>Envíos por Cuenta {cuenta}</p>
       <p style={{ fontSize: 12, color: C.sub, margin: '3px 0 0', lineHeight: 1.5 }}>
         Apagada, el cliente la ve como «Próximamente». Encendida, puede enviar por ella. La plata sale de la billetera COP de esta cuenta de Coinsenda y al cliente se le descuenta de su <b style={{ color: C.text }}>Saldo Cuenta {cuenta}</b> (lo cargas en la Billetera con destino {NOMBRE[cuenta]}).
@@ -681,7 +679,7 @@ const Conexion: React.FC<{ cuenta: Cuenta; hayLlave: boolean; onCambio: () => vo
           La última prueba falló y esta cuenta sigue encendida: mientras no se arregle, los envíos por la Cuenta {cuenta} no salen (al cliente no se le descuenta nada, pero ve el error). Apágala o arregla la conexión.
         </p>
       )}
-    </div>}
+    </div>
     </>
   );
 };
