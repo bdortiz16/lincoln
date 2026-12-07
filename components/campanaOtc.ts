@@ -54,9 +54,14 @@ export function guardarTono(id: string): void {
 
 // Volumen 0–1. Fuera de rango o ilegible cae a 0,6: nunca a 0, porque un
 // volumen en cero se lee como "la campana está rota" y no como "está en cero".
+// Ojo con el "sin guardar": Number(null) da 0, que pasaba la validación, y
+// en un aparato donde nadie había movido la barra la campana quedaba en 0 %
+// con el aviso en ON, sin sonar nunca.
 export function volumenActual(): number {
     try {
-        const n = Number(localStorage.getItem(CLAVE_VOL));
+        const g = localStorage.getItem(CLAVE_VOL);
+        if (g === null || g.trim() === '') return 0.6;
+        const n = Number(g);
         return Number.isFinite(n) && n >= 0 && n <= 1 ? n : 0.6;
     } catch { return 0.6; }
 }

@@ -607,11 +607,18 @@ const AjustesCampana: React.FC<{
     const [tono, setTono] = useState(tonoActual);
     const [vol, setVol]   = useState(volumenActual);
     const caja = useRef<HTMLDivElement | null>(null);
+    const fondo = useRef<HTMLDivElement | null>(null);
 
     // Cerrar al clickear afuera o con Esc: un panel que solo se cierra con su
     // propio boton se queda abierto tapando la bandeja.
     useEffect(() => {
-        const fuera = (e: MouseEvent) => { if (caja.current && !caja.current.contains(e.target as Node)) onCerrar(); };
+        const fuera = (e: MouseEvent) => {
+            // El fondo oscuro del celular cierra con su propio click, no aquí: si
+            // el panel desaparece en el mousedown, el click del mismo toque cae en
+            // lo que había debajo (un cierre de la lista) y lo abre sin querer.
+            if (fondo.current && e.target === fondo.current) return;
+            if (caja.current && !caja.current.contains(e.target as Node)) onCerrar();
+        };
         const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') onCerrar(); };
         document.addEventListener('mousedown', fuera);
         window.addEventListener('keydown', esc);
@@ -624,21 +631,41 @@ const AjustesCampana: React.FC<{
         sonarCampana({ tono: id, volumen: vol });
     };
 
+    // En el celular el panel va como hoja desde abajo, a todo el ancho. Como
+    // menú colgado del engranaje se salía por la izquierda: en una pantalla
+    // angosta los botones bajan debajo del título, a la izquierda, y el panel
+    // (alineado a su borde derecho) quedaba cortado por los dos lados.
+    // En escritorio sigue siendo el menú de siempre debajo del engranaje.
     return (
-        <div ref={caja}
-            style={{
-                position: 'absolute', top: 46, right: 0, zIndex: 40, width: 268,
-                background: PANEL, border: `1px solid ${BORDE2}`, borderRadius: 14,
-                padding: 16, boxShadow: '0 18px 50px rgba(0,0,0,0.65)',
-            }}>
+        <>
+            <div ref={fondo} onClick={onCerrar} aria-hidden
+                className="fixed inset-0 md:hidden"
+                style={{ zIndex: 60, background: 'rgba(0,0,0,0.6)' }} />
+            <div ref={caja} role="dialog" aria-label="Ajustes de la mesa"
+                className="fixed inset-x-0 bottom-0 max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-[18px] md:absolute md:left-auto md:right-0 md:bottom-auto md:top-[46px] md:w-[268px] md:max-h-none md:overflow-visible md:rounded-[14px]"
+                style={{
+                    zIndex: 61,
+                    background: PANEL, border: `1px solid ${BORDE2}`,
+                    padding: 16, paddingBottom: 'calc(16px + env(safe-area-inset-bottom))',
+                    boxShadow: '0 18px 50px rgba(0,0,0,0.65)',
+                }}>
+            <div className="md:hidden" aria-hidden
+                style={{ width: 38, height: 4, borderRadius: 999, background: 'rgba(255,255,255,0.18)', margin: '-6px auto 12px' }} />
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                 <span style={{ fontSize: 13, fontWeight: 700, color: TXT }}>Aviso de cierre nuevo</span>
-                <button
-                    onClick={() => { const v = !sonido; setSonido(v); guardarCampana(v); if (v) sonarCampana({ tono, volumen: vol }); }}
-                    className="flex items-center gap-1.5 transition-colors"
-                    style={{ padding: '5px 10px', borderRadius: 999, fontSize: 10.5, fontWeight: 700, color: sonido ? '#0C0E0D' : TXT2, background: sonido ? VERDE : 'rgba(255,255,255,0.06)', border: 'none' }}>
-                    {sonido ? <Bell size={11} /> : <BellOff size={11} />} {sonido ? 'ON' : 'OFF'}
-                </button>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <button
+                        onClick={() => { const v = !sonido; setSonido(v); guardarCampana(v); if (v) sonarCampana({ tono, volumen: vol }); }}
+                        className="flex items-center gap-1.5 transition-colors"
+                        style={{ padding: '5px 10px', borderRadius: 999, fontSize: 10.5, fontWeight: 700, color: sonido ? '#0C0E0D' : TXT2, background: sonido ? VERDE : 'rgba(255,255,255,0.06)', border: 'none' }}>
+                        {sonido ? <Bell size={11} /> : <BellOff size={11} />} {sonido ? 'ON' : 'OFF'}
+                    </button>
+                    <button onClick={onCerrar} aria-label="Cerrar"
+                        className="md:hidden"
+                        style={{ width: 34, height: 34, display: 'grid', placeItems: 'center', color: TXT2, background: 'rgba(255,255,255,0.05)', border: `1px solid ${BORDE}`, borderRadius: 9 }}>
+                        <X size={15} />
+                    </button>
+                </div>
             </div>
 
             <div style={{ opacity: sonido ? 1 : 0.45, pointerEvents: sonido ? 'auto' : 'none', marginTop: 14 }}>
@@ -686,7 +713,8 @@ const AjustesCampana: React.FC<{
                 <span className="flex items-center" style={{ gap: 7 }}><Clock size={13} style={{ color: TXT2 }} /> Horario de la mesa</span>
                 <ChevronRight size={13} style={{ color: TXT2 }} />
             </button>
-        </div>
+            </div>
+        </>
     );
 };
 
