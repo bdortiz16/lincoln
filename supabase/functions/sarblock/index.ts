@@ -411,7 +411,11 @@ async function lanzar(uid: string, d: { documento: string; tipoDocumento: string
     await auditar('sarblock.ficha_con_dv_archivada', { userId: uid, documento: conDv, nit: doc })
   }
   if (deTusdatos && !forzada) await auditar('sarblock.reverifica_tusdatos', { userId: uid, documento: doc, categoriaAnterior: previa?.categoria ?? null, estadoAnterior: previa?.estado ?? null })
-  if (!forzada && !deTusdatos && previa && previa.estado !== 'error' && previa.estado !== 'archivado' && previa.estado !== 'documento_invalido') {
+  // 'expirado' en una ficha de Sarblock: la dejó así TusDatos, que le
+  // preguntaba por el check de Sarblock y lo daba por vencido (7 dic). No es
+  // un resultado: se relanza como un error. Antes se tomaba por «vigente»,
+  // nada la volvía a lanzar y el envío esperaba para siempre.
+  if (!forzada && !deTusdatos && previa && previa.estado !== 'error' && previa.estado !== 'expirado' && previa.estado !== 'archivado' && previa.estado !== 'documento_invalido') {
     // 7 dic: un NIT con la ficha de Sarblock ya hecha (9 dígitos) y otra de
     // la época de TusDatos con el DV pegado, más reciente. El envío tomaba la
     // más reciente (la de TusDatos), pedía reverificar, aquí se reutilizaba la
@@ -1461,6 +1465,8 @@ Deno.serve(async (req) => {
       // martillar a Sarblock, y desde el octavo intento queda para
       // Cumplimiento. Un error de Sarblock no cobra el crédito.
       const errorVencido = (f: any) => {
+        // 'expirado': ver lanzar (lo dejaba TusDatos sobre una de Sarblock).
+        if (f?.estado === 'expirado' && f?.proveedor === 'sarblock') return true
         if (f?.estado !== 'error') return false
         const n = Number(f.intentos ?? 1)
         if (n >= 8) return false
