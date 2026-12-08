@@ -1158,8 +1158,28 @@ async function recogerPendientesDe(c: Config, uid: string): Promise<{ cerrados: 
 // soloReintentos: el barrido programado no lanza beneficiarios nuevos que
 // nadie ha mirado — eso lo hace la pantalla —, solo retoma lo que ya estaba
 // en curso (fallidos, expirados, en cola).
+// ¿Sarblock verifica los beneficiarios de esta cuenta? (la misma regla que la
+// compuerta de envíos en mouv-proxy, configAntecedentes).
+async function sarblockCubre(uid: string): Promise<boolean> {
+  try {
+    const { data } = await db.from('system_config').select('value').eq('key', 'sarblock_config').maybeSingle()
+    const sb = (data as any)?.value ? JSON.parse((data as any).value) : null
+    const solo: string[] = Array.isArray(sb?.soloEstosUsuarios) ? sb.soloEstosUsuarios : []
+    return !!sb?.activo && (solo.length === 0 || solo.includes(uid))
+  } catch { return false }
+}
+
 async function lanzarPendientesDe(c: Config, uid: string, limite: number, esAdmin: boolean, soloReintentos = false):
   Promise<{ lanzados: number; rejuzgados: number; pendientes: number; tope: boolean }> {
+  // 7 dic: con Sarblock activo para la cuenta, TusDatos ya no lanza nada
+  // solo. Abrir «Enviar» (verificar_pendientes) y el barrido seguían
+  // consultando TusDatos: buscaban la ficha de un NIT por el número con DV,
+  // y la de Sarblock está por los 9 dígitos base (o la del DV archivada),
+  // así que la daban por faltante. Cada vuelta gastaba un crédito y dejaba
+  // una ficha de TusDatos más reciente que la de Sarblock; el envío la
+  // tomaba, pedía reverificar y frenaba con «estamos actualizando la
+  // verificación» en cada intento.
+  if (await sarblockCubre(uid)) return { lanzados: 0, rejuzgados: 0, pendientes: 0, tope: false }
   const raw = await leerRaw(uid)
   const contactos: any[] = Array.isArray(raw?.mouvContacts) ? raw.mouvContacts : []
   const hechos: Record<string, any> = (raw?.tusdatos ?? {}).beneficiarios ?? {}
