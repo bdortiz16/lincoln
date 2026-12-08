@@ -1143,6 +1143,13 @@ async function recogerPendientesDe(c: Config, uid: string): Promise<{ cerrados: 
   let revisados = 0
   for (const [doc, f] of Object.entries(benefs)) {
     if ((f as any)?.estado !== 'procesando' || !(f as any)?.jobid) continue
+    // 7 dic: una ficha de Sarblock en curso guarda en `jobid` el id del check
+    // de Sarblock. Esto se lo preguntaba a TusDatos, que respondía «tarea no
+    // valida», y la reescribía como 'expirado' (sin proveedor). El envío la
+    // veía como de TusDatos, relanzaba Sarblock, y la siguiente vuelta la
+    // volvía a pisar: «AML · sin resultado» para siempre. Las de Sarblock las
+    // cierra Sarblock (su aviso o su barrido); TusDatos no las toca.
+    if ((f as any)?.proveedor === 'sarblock') continue
     const r = await cerrar(c, uid, String((f as any).jobid), doc, true)
     if (r.estado === 'finalizado') cerrados += 1
     revisados += 1
