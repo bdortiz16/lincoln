@@ -668,7 +668,8 @@ const NOMBRE_BILLETERA: Record<string, string> = {
 // Para VENDER USDT, el cliente dice desde qué wallet los manda y esa wallet se
 // revisa en la KYT (kyt, acción otc_wallet) ANTES de pedir el cierre. Solo
 // pasa una de riesgo BAJO y sin señalamientos, o una de las excepciones que
-// decide kyt (wallet nueva; riesgo bajo con vigilancia, 23 nov), que quedan
+// decide kyt (wallet nueva; riesgo bajo con vigilancia, 23 nov, que desde el
+// 10 dic incluye la de riesgo bajo con señalamientos), que quedan
 // anotadas en la ficha del cierre.
 //
 // La prueba es la fila de auditoría que escribe kyt (audit_log solo lo

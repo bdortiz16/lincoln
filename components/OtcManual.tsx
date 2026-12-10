@@ -928,8 +928,10 @@ const WalletOrigen: React.FC<{
                                     ? 'Wallet nueva, sin historial y sin otras señales: riesgo bajo. Ya puedes solicitar el cierre.'
                                     // Riesgo bajo con vigilancia (23 nov): pasa, y el
                                     // seguimiento que recomienda el análisis es el monitoreo.
+                                    // Desde el 10 dic también pasa la de riesgo bajo
+                                    // con señalamientos, sea cual sea la recomendación.
                                     : verif.excepcion === 'vigilancia'
-                                        ? `Riesgo bajo: aprobada para la mesa con vigilancia. El análisis recomienda seguir sus movimientos${verif.monitoreoNuevo || verif.monitoreada ? ' y la dejamos en monitoreo' : ''}. Ya puedes solicitar el cierre.`
+                                        ? `Riesgo bajo: aprobada para la mesa con vigilancia. ${verif.recomendacion === 'MONITOR' ? 'El análisis recomienda seguir sus movimientos' : 'Tiene señalamientos menores'}${verif.monitoreoNuevo || verif.monitoreada ? ' y la dejamos en monitoreo' : ''}. Ya puedes solicitar el cierre.`
                                         : 'Wallet aprobada para la mesa. Ya puedes solicitar el cierre.')
                                 : `${verif.motivoBloqueo ?? 'Esta wallet no pasó la revisión de riesgo.'} No se puede usar para la mesa.`}
                         </p>

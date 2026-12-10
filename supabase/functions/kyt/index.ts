@@ -2254,7 +2254,7 @@ async function atender(req: Request, body: any, accion: string, yo: Yo): Promise
       // recomendación MONITOR/REVIEW que trae por ella. Queda anotada.
       const walletNueva = walletNuevaDe(f)
       // RIESGO BAJO CON VIGILANCIA (23 nov, decisión del dueño: "sí,
-      // acéptalas"). Una wallet TRON de 20/100 con la recomendación MONITOR
+      // acéptalas"; ampliado el 10 dic, abajo). Una wallet TRON de 20/100 con la recomendación MONITOR
       // ("sigue, pero con seguimiento de sus movimientos") y dos señales de
       // severidad media quedaba fuera de la mesa. Ahora pasa si es de riesgo
       // BAJO por el puntaje y la recomendación es MONITOR, aunque tenga
@@ -2262,15 +2262,32 @@ async function atender(req: Request, body: any, accion: string, yo: Yo): Promise
       // la wallet entra sola al verificarla para la mesa. REVIEW y BLOCK siguen
       // sin pasar, igual que una sanción o un incidente. Queda anotada como
       // excepción 'vigilancia' para que Cumplimiento y la mesa la vean.
-      const conVigilancia = !walletNueva && !!sbOtc && categoria === 'bajo' && recomendacion === 'MONITOR'
-        && !sbOtc.sancionada && !f.hacking_event
-      const permitido = (categoria === 'bajo' && motivos.length === 0 && (!sbOtc || recomendacion === 'CLEAR')) || walletNueva || conVigilancia
+      //
+      // RIESGO BAJO CON SEÑALAMIENTOS (10 dic, decisión del dueño: "omite eso
+      // y déjala enviar, ya que es riesgo bajo"). Una wallet TRON de 13/100
+      // con una sola señal (USDT_FREEZE) quedaba fuera con "el puntaje es
+      // bajo, pero la wallet tiene señalamientos". Ahora el riesgo BAJO por
+      // puntaje pasa aunque tenga señales y sea cual sea la recomendación
+      // (antes solo con MONITOR). Lo que sigue sin pasar, aunque el puntaje
+      // sea bajo: una sanción, un incidente (hackeo) o la recomendación BLOCK.
+      // El puntaje ya pesa la severidad: según el proveedor, una sanción o un
+      // congelamiento de la propia wallet la suben a 90 o más (riesgo alto),
+      // así que una señal que llega con 13/100 es menor. Sigue anotada como
+      // excepción 'vigilancia' y la wallet entra al monitoreo al verificarla.
+      const limpia = categoria === 'bajo' && motivos.length === 0 && (!sbOtc || recomendacion === 'CLEAR')
+      // Con MistTrack no hay marca de sanción aparte: se mira en los hallazgos.
+      const sancionada = sbOtc ? sbOtc.sancionada : motivos.some(m => /sanction|ofac|sdn/i.test(m))
+      const conVigilancia = !limpia && !walletNueva && categoria === 'bajo'
+        && !sancionada && !f.hacking_event && recomendacion !== 'BLOCK'
+      const permitido = limpia || walletNueva || conVigilancia
       const excepcion = walletNueva ? 'wallet_nueva' : conVigilancia ? 'vigilancia' : null
       const REC_ES: Record<string, string> = { MONITOR: 'operar con vigilancia', REVIEW: 'revisión de cumplimiento antes de operar', BLOCK: 'no operar' }
       const motivoBloqueo = permitido ? null
         : categoria === 'sin_dato' ? 'No hay un resultado de riesgo para esta wallet.'
-        : categoria === 'bajo' && motivos.length ? 'El puntaje es bajo, pero la wallet tiene señalamientos.'
+        : categoria === 'bajo' && sancionada ? 'El puntaje es bajo, pero la wallet tiene una sanción.'
+        : categoria === 'bajo' && f.hacking_event ? 'El puntaje es bajo, pero la wallet está ligada a un incidente de seguridad.'
         : categoria === 'bajo' && sbOtc ? `El análisis recomienda ${REC_ES[recomendacion ?? ''] ?? 'revisarla'}.`
+        : categoria === 'bajo' && motivos.length ? 'El puntaje es bajo, pero la wallet tiene señalamientos.'
         : `La wallet salió con riesgo ${categoria === 'alto' ? 'alto' : 'medio'}.`
       // El saldo que importa es el USDT de la red, después el nativo.
       const cad = f.cadena ?? null
@@ -2349,6 +2366,7 @@ async function atender(req: Request, body: any, accion: string, yo: Yo): Promise
           coin: m.coin ?? null, red: m.red ?? m.coin ?? null, address: m.address ?? null,
           categoria: m.categoria ?? null, puntaje: m.puntaje ?? null, nivel: m.nivel ?? null,
           permitido: m.permitido === true, excepcion: m.excepcion ?? null, motivo: m.motivo ?? null, hallazgos: m.hallazgos ?? [],
+          recomendacion: m.recomendacion ?? null,
           saldoUsdt: m.saldoUsdt ?? null, consultadoAt: m.consultadoAt ?? null,
           cierres: (porWallet.get(k) ?? []).filter(x => String(x.userId) === String(r.user_id)),
           empresasDistintas: empresasPorWallet.get(k)?.size ?? 1,
