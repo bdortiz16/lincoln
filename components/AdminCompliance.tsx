@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ShieldAlert, RefreshCw, FileText, ChevronDown, Search, Download } from 'lucide-react';
+import { ShieldAlert, RefreshCw, FileText, ChevronDown, Search, Download, Copy, Check } from 'lucide-react';
 import { llamarFuncion } from '../lib/edge';
 import { AdminReinscribirFinity } from './AdminReinscribirFinity';
 import { sinFormula } from '../lib/csv';
@@ -104,6 +104,17 @@ const hace = (iso?: string | null) => {
 // la empresa en RUES, Registraduría o el portal del proveedor sin abrir la ficha.
 const docCompleto = (d?: string | null) => String(d ?? '').trim() || '—';
 
+// Riesgo con lo que ya respondió. Con una fuente pendiente la ficha no
+// tiene veredicto, pero las demás fuentes sí contestaron: cumplimiento
+// necesita saber en qué va para decidir si la verifica a mano (pedido del
+// 10 dic). Es parcial y se dice así; no reemplaza la alerta.
+const riesgoParcial = (c: any): string => {
+  const al = Number(c.altos) || 0, me = Number(c.medios) || 0, ba = Number(c.bajos) || 0;
+  const nivel = al > 0 ? 'Alto' : me > 0 ? 'Medio' : 'Bajo';
+  const detalle = al + me + ba > 0 ? `${al} altos · ${me} medios · ${ba} bajos` : 'sin hallazgos';
+  return `Riesgo hasta ahora: ${nivel} (${detalle}), sin contar la fuente que falta.`;
+};
+
 const Pill: React.FC<{ children: React.ReactNode; tono?: 'ok' | 'fuerte' | 'suave'; titulo?: string }> = ({ children, tono = 'suave', titulo }) => (
   <span title={titulo} style={{
     display: 'inline-block', fontSize: 9.5, fontWeight: 700, letterSpacing: '0.5px',
@@ -135,6 +146,14 @@ export const AdminCompliance: React.FC = () => {
   const [q, setQ] = useState('');
   const [abierto, setAbierto] = useState<string | null>(null);
   const [verHallazgos, setVerHallazgos] = useState<string | null>(null);
+  const [copiado, setCopiado] = useState<string | null>(null);
+  // Para buscar el documento por fuera (verificación manual) sin
+  // transcribirlo: un dígito mal copiado verifica a otra persona.
+  const copiarDoc = async (id: string, doc?: string | null) => {
+    const v = String(doc ?? '').trim();
+    if (!v) return;
+    try { await navigator.clipboard.writeText(v); setCopiado(id); setTimeout(() => setCopiado(x => (x === id ? null : x)), 1500); } catch { /* sin permiso de portapapeles */ }
+  };
   const [decidiendo, setDecidiendo] = useState<{ caso: any; decision: 'aprobar' | 'mantener' } | null>(null);
   // Ficha para el ROS desde un caso (24 nov): la empresa que inscribió y la persona del caso.
   const [ros, setRos] = useState<{ userId: string; nombre: string | null; persona: PersonaCaso } | null>(null);
@@ -513,6 +532,15 @@ export const AdminCompliance: React.FC = () => {
 
                 {ab && (
                   <div style={{ padding: '0 16px 16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 }}>
+                    {c.documento && (
+                      <div style={{ gridColumn: '1 / -1', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 12, color: C.sub, fontFamily: MONO }}>{c.tipoDocumento} {docCompleto(c.documento)}</span>
+                        <button onClick={() => copiarDoc(id, c.documento)} className="cmp-foco"
+                          style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, fontWeight: 600, color: C.text, background: 'transparent', border: `1px solid ${C.border}`, borderRadius: 999, padding: '4px 10px', cursor: 'pointer' }}>
+                          {copiado === id ? <><Check size={12} /> Copiado</> : <><Copy size={12} /> Copiar documento</>}
+                        </button>
+                      </div>
+                    )}
                     {/* Hallazgos */}
                     <div style={{ background: C.elev, border: `1px solid ${C.border}`, borderRadius: 11, padding: '12px 14px' }}>
                       <p style={{ fontSize: 10, fontWeight: 700, letterSpacing: '1.2px', color: C.sub, margin: 0 }}>HALLAZGOS TUSDATOS</p>
@@ -525,7 +553,9 @@ export const AdminCompliance: React.FC = () => {
                               ? 'La consulta no ha terminado — sigue en reintento automático. No se aprueba con datos parciales.'
                               : a.explica}
                       </p>
-                      {(c.altos || c.medios || c.bajos) ? (
+                      {c.alerta === 'fuente_pendiente' ? (
+                        <p style={{ fontSize: 11.5, color: C.text, fontWeight: 600, margin: '8px 0 0' }}>{riesgoParcial(c)}</p>
+                      ) : (c.altos || c.medios || c.bajos) ? (
                         <p style={{ fontSize: 11.5, color: C.sub, margin: '8px 0 0' }}>
                           {c.altos} altos · {c.medios} medios · {c.bajos} bajos
                         </p>
