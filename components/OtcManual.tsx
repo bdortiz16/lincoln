@@ -732,7 +732,14 @@ const WalletOrigen: React.FC<{
         setCargando(false);
         if (typeof r?.saldoConsultas === 'number') onSaldo?.(r.saldoConsultas);
         if (r?.error === 'sin_consultas') { onSaldo?.(0); return; }
-        if (!r?.ok) { setError(r?.mensaje ?? r?.error ?? 'No se pudo revisar la wallet. Intenta de nuevo.'); return; }
+        // Nunca el código pelado: "no_autorizado" en pantalla no le dice al
+        // cliente qué hacer (10 dic).
+        if (!r?.ok) {
+            setError(r?.mensaje
+                ?? (r?.error === 'no_autorizado' ? 'No pudimos confirmar tu sesión. Sal, vuelve a iniciar sesión e intenta de nuevo.' : null)
+                ?? r?.error ?? 'No se pudo revisar la wallet. Intenta de nuevo.');
+            return;
+        }
         onVerificado(r);
         leerMisWallets();
     };
