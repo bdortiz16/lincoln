@@ -52,7 +52,10 @@ const C = {
   tooltipFondo: '#161A17', tooltipBorde: 'rgba(255,255,255,0.14)',
 };
 
-export type Periodo = 'mes' | 'anio' | 'historico';
+// Mes, trimestre, año (cualquiera, no solo el actual), un rango de fechas
+// o todo. La contadora cierra por mes, declara por trimestre o por año y a
+// veces necesita un corte entre dos fechas (pedido del 10 dic).
+export type Periodo = 'mes' | 'trimestre' | 'anio' | 'rango' | 'historico';
 type Seccion = 'resumen' | 'movimientos' | 'estado' | 'terceros';
 const SECCIONES: [Seccion, string][] = [['resumen', 'Resumen'], ['movimientos', 'Movimientos'], ['estado', 'Estado de cuenta'], ['terceros', 'A quién / de quién']];
 const SECCION_KEY = 'lincoin_conta_seccion';
@@ -1032,6 +1035,14 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
   // el mes anterior ya entrado el siguiente: tiene que poder volver a
   // septiembre sin depender de "Este año" (que mezcla todo).
   const [mesVer, setMesVer] = useState<{ y: number; m: number } | null>(null);
+  // Trimestre y año elegidos (null = el que está en curso) y el rango de
+  // fechas, en días de calendario ('AAAA-MM-DD', los dos incluidos).
+  const [trimVer, setTrimVer] = useState<{ y: number; q: number } | null>(null);
+  const [anioVer, setAnioVer] = useState<number | null>(null);
+  const [rangoVer, setRangoVer] = useState<{ d: string; h: string }>(() => {
+    const h = new Date(), iso = (x: Date) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
+    return { d: iso(new Date(h.getFullYear(), h.getMonth(), 1)), h: iso(h) };
+  });
   const [monedaSel, setMonedaSel] = useState<Moneda | null>(null);
   const [filtroDir, setFiltroDir] = useState<'todos' | 'in' | 'out' | 'conv'>('todos');
   // Solo lo que falta facturar (se combina con la dirección y la búsqueda).
@@ -1062,11 +1073,43 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
   const rotMes = `${MESES_L[mesM].charAt(0).toUpperCase()}${MESES_L[mesM].slice(1)} ${mesY}`;
   const inicioMes = new Date(mesY, mesM, 1).getTime();
   const finMes = new Date(mesY, mesM + 1, 1).getTime();
-  const inicioAnio = new Date(ahora.getFullYear(), 0, 1).getTime();
   const inicioMesAnt = new Date(mesY, mesM - 1, 1).getTime();
-  const inicioAnioAnt = new Date(ahora.getFullYear() - 1, 0, 1).getTime();
-  const rango = (p: Periodo): [number, number] => p === 'mes' ? [inicioMes, esMesActual ? Infinity : finMes] : p === 'anio' ? [inicioAnio, Infinity] : [0, Infinity];
-  const rangoAnt = (p: Periodo): [number, number] | null => p === 'mes' ? [inicioMesAnt, inicioMes] : p === 'anio' ? [inicioAnioAnt, inicioAnio] : null;
+  const anioY = anioVer ?? ahora.getFullYear();
+  const esAnioActual = anioY === ahora.getFullYear();
+  const inicioAnio = new Date(anioY, 0, 1).getTime();
+  const inicioAnioAnt = new Date(anioY - 1, 0, 1).getTime();
+  const trimY = trimVer?.y ?? ahora.getFullYear(), trimQ = trimVer?.q ?? Math.floor(ahora.getMonth() / 3);
+  const esTrimActual = trimY === ahora.getFullYear() && trimQ === Math.floor(ahora.getMonth() / 3);
+  const inicioTrim = new Date(trimY, trimQ * 3, 1).getTime();
+  const finTrim = new Date(trimY, trimQ * 3 + 3, 1).getTime();
+  const inicioTrimAnt = new Date(trimY, trimQ * 3 - 3, 1).getTime();
+  // El rango: desde las 00:00 del primer día hasta el final del último. Si
+  // vienen al revés se ordenan; si falta uno, se usa el otro.
+  const diaTs = (iso: string) => { const [y, m, d] = String(iso || '').split('-').map(Number); return y && m && d ? new Date(y, m - 1, d).getTime() : NaN; };
+  const [rD, rH] = (() => {
+    let a = diaTs(rangoVer.d), b = diaTs(rangoVer.h);
+    if (!Number.isFinite(a)) a = Number.isFinite(b) ? b : inicioMes;
+    if (!Number.isFinite(b)) b = a;
+    if (b < a) [a, b] = [b, a];
+    const fin = new Date(b); fin.setDate(fin.getDate() + 1);
+    return [a, fin.getTime()];
+  })();
+  const rango = (p: Periodo): [number, number] =>
+    p === 'mes' ? [inicioMes, esMesActual ? Infinity : finMes]
+      : p === 'trimestre' ? [inicioTrim, esTrimActual ? Infinity : finTrim]
+        : p === 'anio' ? [inicioAnio, esAnioActual ? Infinity : new Date(anioY + 1, 0, 1).getTime()]
+          : p === 'rango' ? [rD, rH]
+            : [0, Infinity];
+  // Con qué se compara: el periodo anterior del mismo tipo (para un rango,
+  // los mismos días justo antes).
+  const rangoAnt = (p: Periodo): [number, number] | null =>
+    p === 'mes' ? [inicioMesAnt, inicioMes]
+      : p === 'trimestre' ? [inicioTrimAnt, inicioTrim]
+        : p === 'anio' ? [inicioAnioAnt, inicioAnio]
+          : p === 'rango' ? [rD - (rH - rD), rD]
+            : null;
+  const diasRango = Math.round((rH - rD) / 86_400_000);
+  const fechaCorta = (ts: number) => new Date(ts).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' });
   const en = (a: Asiento, [d, h]: [number, number]) => a.ts >= d && a.ts < h;
 
   // Los comprobantes emitidos por el servidor, para ponerle número a cada
@@ -1356,20 +1399,27 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
       lista = Array.from({ length: dias }, (_, i) => vacio(String(i + 1), `${i + 1} de ${MESES_L[mesM]}`));
       clave = ts => new Date(ts).getDate() - 1;
     } else if (periodo === 'anio') {
-      lista = MESES.map((m, i) => vacio(m, `${MESES_L[i]} ${ahora.getFullYear()}`));
+      lista = MESES.map((m, i) => vacio(m, `${MESES_L[i]} ${anioY}`));
       clave = ts => new Date(ts).getMonth();
+    } else if (periodo === 'rango' && diasRango <= 62) {
+      // Un rango corto va por día, como el mes.
+      lista = Array.from({ length: diasRango }, (_, i) => { const d = new Date(rD); d.setDate(d.getDate() + i); return vacio(i === 0 || d.getDate() === 1 ? `${d.getDate()} ${MESES[d.getMonth()]}` : String(d.getDate()), `${d.getDate()} de ${MESES_L[d.getMonth()]} ${d.getFullYear()}`); });
+      clave = ts => { const d = new Date(ts); return Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - rD) / 86_400_000); };
     } else {
+      // Por mes: el trimestre, un rango largo o todo (desde el primer movimiento).
       const tss = del.map(a => a.ts).filter(Boolean);
-      const primero = tss.length ? new Date(Math.min(...tss)) : ahora;
+      const primero = periodo === 'historico' ? (tss.length ? new Date(Math.min(...tss)) : ahora) : new Date(rango(periodo)[0]);
       const desde = new Date(primero.getFullYear(), primero.getMonth(), 1);
-      const n = Math.max(1, (ahora.getFullYear() - desde.getFullYear()) * 12 + (ahora.getMonth() - desde.getMonth()) + 1);
+      const hastaP = rango(periodo)[1];
+      const ultimo = periodo === 'trimestre' ? new Date(trimY, trimQ * 3 + 2, 1) : hastaP === Infinity ? ahora : new Date(Math.min(hastaP - 1, ahora.getTime()));
+      const n = Math.max(1, (ultimo.getFullYear() - desde.getFullYear()) * 12 + (ultimo.getMonth() - desde.getMonth()) + 1);
       const rec = Math.max(0, n - 24);
       lista = Array.from({ length: n - rec }, (_, i) => { const d = new Date(desde.getFullYear(), desde.getMonth() + rec + i, 1); return vacio(`${MESES[d.getMonth()]}${d.getMonth() === 0 || i === 0 ? ` ${String(d.getFullYear()).slice(2)}` : ''}`, `${MESES_L[d.getMonth()]} ${d.getFullYear()}`); });
       clave = ts => { const d = new Date(ts); return (d.getFullYear() - desde.getFullYear()) * 12 + (d.getMonth() - desde.getMonth()) - rec; };
     }
     for (const a of del) { if (!cuenta(a.tx)) continue; const i = clave(a.ts); if (i < 0 || i >= lista.length) continue; if (a.dir === 'in') lista[i].entra += a.monto; else lista[i].sale += a.monto; }
     return lista;
-  }, [periodo, moneda, del.length, recibido, enviado, mesY, mesM]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [periodo, moneda, del.length, recibido, enviado, mesY, mesM, anioY, trimY, trimQ, rD, rH]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Meses que se pueden elegir: del mes en curso hacia atrás hasta el primer
   // movimiento de la cuenta (máximo 3 años).
@@ -1391,6 +1441,26 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
     setPeriodo('mes'); setLimite(25);
     setMesVer(o.y === ahora.getFullYear() && o.m === ahora.getMonth() ? null : o);
   };
+  // Trimestres y años que se pueden elegir: del actual hacia atrás hasta el
+  // del primer movimiento (como los meses, máximo 3 años).
+  const opcionesTrim = useMemo(() => {
+    const out: { y: number; q: number }[] = [];
+    let y = ahora.getFullYear(), q = Math.floor(ahora.getMonth() / 3);
+    const ult = opcionesMes[opcionesMes.length - 1] ?? { y, m: ahora.getMonth() };
+    for (let i = 0; i < 12; i++) {
+      out.push({ y, q });
+      if (y < ult.y || (y === ult.y && q <= Math.floor(ult.m / 3))) break;
+      q -= 1; if (q < 0) { q = 3; y -= 1; }
+    }
+    return out;
+  }, [opcionesMes, ahora]);
+  const opcionesAnio = useMemo(() => {
+    const ult = opcionesMes[opcionesMes.length - 1]?.y ?? ahora.getFullYear();
+    const out: number[] = [];
+    for (let y = ahora.getFullYear(); y >= ult; y--) out.push(y);
+    return out;
+  }, [opcionesMes, ahora]);
+  const elegirPeriodo = (p: Periodo) => { setPeriodo(p); setLimite(25); };
 
   // Por tipo, en el periodo.
   const porTipo = useMemo(() => {
@@ -1470,7 +1540,11 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
   const desdeTxt = periodo === 'historico' ? (Number.isFinite(primerTs) ? fechaLarga(primerTs) : 'el inicio') : fechaLarga(pDesde);
   // El final de un mes cerrado es su último día; el de lo que sigue abierto, hoy.
   const hastaTxt = pHasta === Infinity ? `${fechaLarga(Date.now())} (hoy)` : fechaLarga(pHasta - 1);
-  const periodoTxt = periodo === 'mes' ? rotMes : periodo === 'anio' ? `Año ${ahora.getFullYear()}` : 'Histórico';
+  const periodoTxt = periodo === 'mes' ? rotMes
+    : periodo === 'trimestre' ? `Trimestre ${trimQ + 1} de ${trimY}`
+      : periodo === 'anio' ? `Año ${anioY}`
+        : periodo === 'rango' ? `Del ${fechaCorta(rD)} al ${fechaCorta(rH - 1)}`
+          : 'Histórico';
 
   // ── Utilidad e impuestos del periodo (modelos Comisión y PSP) ──
   // Lo facturado lo cuenta el servidor con las facturas emitidas (por su
@@ -1514,7 +1588,10 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
   // elegido (o en el actual), con todo lo de la cuenta, no solo el periodo.
   const serieTer = useMemo(() => {
     if (!terAbierto) return null;
-    const ref = periodo === 'mes' ? new Date(mesY, mesM, 1) : new Date(ahora.getFullYear(), ahora.getMonth(), 1);
+    // El mes de referencia es el último del periodo (o el actual, si sigue abierto).
+    const finP = rango(periodo)[1];
+    const refTs = periodo === 'mes' ? new Date(mesY, mesM, 1).getTime() : finP === Infinity ? ahora.getTime() : Math.min(finP - 1, ahora.getTime());
+    const ref = new Date(new Date(refTs).getFullYear(), new Date(refTs).getMonth(), 1);
     const inicio = new Date(ref.getFullYear(), ref.getMonth() - 11, 1);
     const puntos: Punto[] = Array.from({ length: 12 }, (_, i) => {
       const d = new Date(ref.getFullYear(), ref.getMonth() - (11 - i), 1);
@@ -1529,7 +1606,7 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
       if (i >= 0 && i < 12) { puntos[i].v += a.monto; puntos[i].n += 1; }
     }
     return { puntos, doce: puntos.reduce((s, p) => s + p.v, 0), historico, nHistorico };
-  }, [terAbierto, asientos, moneda, vistaTer, periodo, mesY, mesM, ahora]);
+  }, [terAbierto, asientos, moneda, vistaTer, periodo, mesY, mesM, ahora, anioY, trimY, trimQ, rD, rH]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Excel: el estado de cuenta del periodo, los movimientos listados (con el
   // filtro y la búsqueda que estén puestos) y a quién se le envió y de quién
@@ -1665,9 +1742,10 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
     //    un mes, cuánto por mes.
     const mesesPeriodo = (() => {
       if (periodo === 'mes') return [] as { y: number; m: number }[];
-      const ini = periodo === 'anio' ? new Date(ahora.getFullYear(), 0, 1) : new Date(Number.isFinite(primerTs) ? primerTs : ahora.getTime());
+      const ini = periodo === 'historico' ? new Date(Number.isFinite(primerTs) ? primerTs : ahora.getTime()) : new Date(pDesde);
+      const fin = pHasta === Infinity ? ahora : new Date(Math.min(pHasta - 1, ahora.getTime()));
       const out: { y: number; m: number }[] = [];
-      for (let d = new Date(ini.getFullYear(), ini.getMonth(), 1); d <= ahora; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) out.push({ y: d.getFullYear(), m: d.getMonth() });
+      for (let d = new Date(ini.getFullYear(), ini.getMonth(), 1); d <= fin; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) out.push({ y: d.getFullYear(), m: d.getMonth() });
       return out.slice(-36);
     })();
     // En Histórico con más de 3 años el cuadro mes a mes muestra los últimos
@@ -1743,7 +1821,11 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
       };
     };
 
-    const rotArchivo = periodo === 'mes' ? `${mesY}-${String(mesM + 1).padStart(2, '0')}` : periodo;
+    const rotArchivo = periodo === 'mes' ? `${mesY}-${String(mesM + 1).padStart(2, '0')}`
+      : periodo === 'trimestre' ? `${trimY}-T${trimQ + 1}`
+        : periodo === 'anio' ? String(anioY)
+          : periodo === 'rango' ? `${rangoVer.d}_a_${rangoVer.h}`
+            : periodo;
     descargarXlsx(`lincoin-contabilidad-${moneda}-${rotArchivo}-${new Date().toISOString().slice(0, 10)}.xlsx`, [
       hojaEstado,
       { nombre: 'Movimientos', filas: movimientos, anchos: [18, 16, 34, 16, 18, 22, 16, 22, 16, 16, 14, 18, 8, 12, 14, 22, 12, 24, ...(variasEmpresas ? [28] : []), 30, 38] },
@@ -1752,8 +1834,12 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
     ]);
   };
 
-  const rotPeriodo = periodo === 'mes' ? (esMesActual ? 'este mes' : rotMes) : periodo === 'anio' ? 'este año' : 'histórico';
-  const rotAnt = periodo === 'mes' ? 'el mes anterior' : 'el año anterior';
+  const rotPeriodo = periodo === 'mes' ? (esMesActual ? 'este mes' : rotMes)
+    : periodo === 'trimestre' ? (esTrimActual ? 'este trimestre' : `T${trimQ + 1} ${trimY}`)
+      : periodo === 'anio' ? (esAnioActual ? 'este año' : String(anioY))
+        : periodo === 'rango' ? 'el rango elegido'
+          : 'histórico';
+  const rotAnt = periodo === 'mes' ? 'el mes anterior' : periodo === 'trimestre' ? 'el trimestre anterior' : periodo === 'rango' ? `los ${diasRango} días anteriores` : 'el año anterior';
   const deltaTxt = (d: number | null) => d == null ? (periodo === 'historico' ? 'Todo el historial' : `Sin ${rotAnt} para comparar`) : `${d > 0 ? '+' : ''}${d.toLocaleString('es-CO', { maximumFractionDigits: 1 })} % vs. ${rotAnt}`;
   const fecha = (ts: number) => new Date(ts).toLocaleString('es-CO', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   const estadoColor = (s: string) => s === 'Completado' ? C.entra : ESTADOS_RECHAZO.has(s) ? C.tenue : C.medio;
@@ -1825,10 +1911,41 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
         </div>
         <div className="flex items-center flex-wrap" style={{ gap: 10 }}>
           <div className="flex" style={{ background: 'rgba(255,255,255,0.04)', border: `1px solid ${C.borde}`, borderRadius: 9, padding: 3 }}>
-            {([['mes', 'Mes'], ['anio', 'Este año'], ['historico', 'Histórico']] as [Periodo, string][]).map(([k, rot]) => (
-              <button key={k} onClick={() => { setPeriodo(k); setLimite(25); }} style={seg(periodo === k)}>{rot}</button>
+            {([['mes', 'Mes'], ['trimestre', 'Trimestre'], ['anio', 'Año'], ['rango', 'Fechas'], ['historico', 'Histórico']] as [Periodo, string][]).map(([k, rot]) => (
+              <button key={k} onClick={() => elegirPeriodo(k)} style={seg(periodo === k)}>{rot}</button>
             ))}
           </div>
+          {periodo === 'trimestre' && (
+            <select value={`${trimY}-${trimQ}`} aria-label="Trimestre"
+              onChange={e => { const [y, q] = e.target.value.split('-').map(Number); setTrimVer(y === ahora.getFullYear() && q === Math.floor(ahora.getMonth() / 3) ? null : { y, q }); setLimite(25); }}
+              style={{ fontFamily: FONT, fontSize: 12.5, fontWeight: 700, color: C.text, background: '#121413', border: `1px solid ${C.borde}`, borderRadius: 9, padding: '9px 10px', outline: 'none', cursor: 'pointer' }}>
+              {opcionesTrim.map(o => (
+                <option key={`${o.y}-${o.q}`} value={`${o.y}-${o.q}`}>
+                  {`Trimestre ${o.q + 1} · ${MESES[o.q * 3]}–${MESES[o.q * 3 + 2]} ${o.y}`}{o.y === ahora.getFullYear() && o.q === Math.floor(ahora.getMonth() / 3) ? ' · en curso' : ''}
+                </option>
+              ))}
+            </select>
+          )}
+          {periodo === 'anio' && (
+            <select value={anioY} aria-label="Año"
+              onChange={e => { const y = Number(e.target.value); setAnioVer(y === ahora.getFullYear() ? null : y); setLimite(25); }}
+              style={{ fontFamily: FONT, fontSize: 12.5, fontWeight: 700, color: C.text, background: '#121413', border: `1px solid ${C.borde}`, borderRadius: 9, padding: '9px 10px', outline: 'none', cursor: 'pointer' }}>
+              {opcionesAnio.map(y => <option key={y} value={y}>{y}{y === ahora.getFullYear() ? ' · en curso' : ''}</option>)}
+            </select>
+          )}
+          {/* Entre dos fechas, las dos incluidas. */}
+          {periodo === 'rango' && (
+            <div className="flex items-center flex-wrap" style={{ gap: 6, background: 'rgba(255,255,255,0.04)', border: `1px solid ${C.borde}`, borderRadius: 9, padding: '3px 8px' }}>
+              <span style={{ fontSize: 12, color: C.sub }}>Desde</span>
+              <input type="date" value={rangoVer.d} aria-label="Desde" max={rangoVer.h || undefined}
+                onChange={e => { setRangoVer(r => ({ ...r, d: e.target.value })); setLimite(25); }}
+                style={{ fontFamily: FONT, fontSize: 12.5, fontWeight: 700, color: C.text, background: '#121413', border: 'none', borderRadius: 7, padding: '6px 8px', outline: 'none', colorScheme: 'dark' }} />
+              <span style={{ fontSize: 12, color: C.sub }}>hasta</span>
+              <input type="date" value={rangoVer.h} aria-label="Hasta" min={rangoVer.d || undefined}
+                onChange={e => { setRangoVer(r => ({ ...r, h: e.target.value })); setLimite(25); }}
+                style={{ fontFamily: FONT, fontSize: 12.5, fontWeight: 700, color: C.text, background: '#121413', border: 'none', borderRadius: 7, padding: '6px 8px', outline: 'none', colorScheme: 'dark' }} />
+            </div>
+          )}
           {/* Qué mes: flechas para ir y venir y la lista para saltar directo. */}
           {periodo === 'mes' && (
             <div className="flex items-center" style={{ background: 'rgba(255,255,255,0.04)', border: `1px solid ${C.borde}`, borderRadius: 9, padding: 3, gap: 2 }}>
@@ -1968,7 +2085,7 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
       {seccion === 'resumen' && (<>
       {/* 3. Gráfico + por tipo */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
-        <Barras cubos={cubos} moneda={moneda} titulo={periodo === 'mes' ? `MOVIMIENTOS POR DÍA · ${rotMes.toUpperCase()}` : 'MOVIMIENTOS POR MES'} />
+        <Barras cubos={cubos} moneda={moneda} titulo={periodo === 'mes' ? `MOVIMIENTOS POR DÍA · ${rotMes.toUpperCase()}` : periodo === 'rango' && diasRango <= 62 ? `MOVIMIENTOS POR DÍA · ${periodoTxt.toUpperCase()}` : 'MOVIMIENTOS POR MES'} />
         <Tarjeta>
           <Rotulo>POR TIPO · {rotPeriodo.toUpperCase()}</Rotulo>
           {porTipo.length === 0 ? <p style={{ fontSize: 12.5, color: C.tenue, margin: '14px 0 0' }}>Sin movimientos en el periodo.</p>
@@ -2031,7 +2148,7 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
               onChange={e => {
                 const v = e.target.value;
                 if (v.startsWith('m:')) { const [y, m] = v.slice(2).split('-').map(Number); irAMes({ y, m }); }
-                else { setPeriodo(v as Periodo); setLimite(25); }
+                else elegirPeriodo(v as Periodo);
               }}
               style={{ fontFamily: FONT, fontSize: 12.5, fontWeight: 700, color: C.text, background: 'rgba(255,255,255,0.06)', border: `1px solid ${C.borde}`, borderRadius: 999, padding: '7px 12px', outline: 'none', cursor: 'pointer', marginRight: 4 }}>
               {opcionesMes.map(o => (
@@ -2039,7 +2156,9 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
                   {`${MESES_L[o.m].charAt(0).toUpperCase()}${MESES_L[o.m].slice(1)} ${o.y}`}{o.y === ahora.getFullYear() && o.m === ahora.getMonth() ? ' · en curso' : ''}
                 </option>
               ))}
-              <option value="anio">Este año</option>
+              <option value="trimestre">{`Trimestre ${trimQ + 1} de ${trimY}`}</option>
+              <option value="anio">{`Año ${anioY}`}</option>
+              <option value="rango">{periodo === 'rango' ? periodoTxt : 'Entre dos fechas'}</option>
               <option value="historico">Histórico (todo)</option>
             </select>
             {([['todos', 'Todos'], ['in', 'Recibidos'], ['out', 'Enviados'], ['conv', 'Conversiones']] as const).map(([k, rot]) => { const act = filtroDir === k; return (
