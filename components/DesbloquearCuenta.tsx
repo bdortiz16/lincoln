@@ -9,6 +9,7 @@
 // bloqueado justamente no puede entrar.
 // ════════════════════════════════════════════════════════
 import React, { useState } from 'react';
+import { urlPanel } from '../lib/rutaPanel';
 
 export const DesbloquearCuenta: React.FC = () => {
   const q = new URLSearchParams(window.location.search);
@@ -48,7 +49,7 @@ export const DesbloquearCuenta: React.FC = () => {
             <h1 style={{ fontSize: 19, fontWeight: 800, letterSpacing: '-0.4px', color: res.ok ? '#4ADE80' : '#F87171', margin: 0 }}>{res.titulo}</h1>
             <p style={{ fontSize: 13, color: '#878E88', marginTop: 8, lineHeight: 1.6 }}>{res.texto}</p>
             {res.ok && (
-              <a href="/admin-empresas" style={{ display: 'block', textAlign: 'center', marginTop: 20, padding: '13px 0', borderRadius: 11, fontSize: 14, fontWeight: 700, background: '#F4F4F2', color: '#0C0E0D', textDecoration: 'none' }}>Ir a iniciar sesión</a>
+              <a href={urlPanel('/')} style={{ display: 'block', textAlign: 'center', marginTop: 20, padding: '13px 0', borderRadius: 11, fontSize: 14, fontWeight: 700, background: '#F4F4F2', color: '#0C0E0D', textDecoration: 'none' }}>Ir a iniciar sesión</a>
             )}
           </>
         ) : incompleto ? (

@@ -46,8 +46,33 @@ export const rutaAdmin = (): string => esHostAdmin() ? '/' : RUTA_ADMIN_PRINCIPA
 export const RUTA_COLABORADORES = RUTA_COLABORADORES_PRINCIPAL;
 export const RUTA_ADMIN = RUTA_ADMIN_PRINCIPAL;
 
+// ── Solo desde el subdominio (11 dic) ───────────────────────────────────
+// El panel ya no abre en lincoin.me (ni app./neo./www.): esas direcciones
+// mandan a admin.lincoin.me con la ruta equivalente. Solo en los dominios
+// de Lincoin; en local (localhost) y en las vistas previas de Cloudflare
+// todo sigue como antes para poder probar.
+export const ORIGEN_PANEL = 'https://admin.lincoin.me';
+export const esDominioLincoin = (host?: string): boolean => {
+    const h = String(host ?? (typeof window !== 'undefined' ? window.location.hostname : '')).toLowerCase();
+    return h === 'lincoin.me' || h.endsWith('.lincoin.me');
+};
+/** Dirección completa del panel para una ruta del subdominio ('/', '/colaborador', '/personas'). */
+export const urlPanel = (ruta: '/' | '/colaborador' | '/personas' = '/'): string =>
+    esDominioLincoin() ? `${ORIGEN_PANEL}${ruta === '/' ? '/' : ruta}` : (ruta === '/colaborador' ? RUTA_COLABORADORES_PRINCIPAL : ruta === '/personas' ? '/admin-personas' : RUTA_ADMIN_PRINCIPAL);
+/** Si esta pestaña es una dirección vieja del panel en un dominio de Lincoin, a dónde mandarla. */
+export function redireccionAlPanel(host?: string, path?: string, search?: string): string | null {
+    const h = host ?? (typeof window !== 'undefined' ? window.location.hostname : '');
+    if (!esDominioLincoin(h) || esHostAdmin(h)) return null;
+    const panel = panelDeLaDireccion(h, path);
+    if (!panel) return null;
+    const ruta = panel === 'colaboradores' ? '/colaborador' : panel === 'personas' ? '/personas' : '/';
+    const q = search ?? (typeof window !== 'undefined' ? window.location.search : '');
+    // La invitación de un colaborador trae ?invitacion=…: se conserva.
+    return `${ORIGEN_PANEL}${ruta}${q || ''}`;
+}
+
 export const esCuentaColaborador = (perfil: any): boolean =>
   !!(perfil?.colaborador || perfil?.raw_data?.colaborador);
 
 export const rutaDelPanel = (perfil: any): string =>
-  esCuentaColaborador(perfil) ? RUTA_COLABORADORES : RUTA_ADMIN;
+  urlPanel(esCuentaColaborador(perfil) ? '/colaborador' : '/');

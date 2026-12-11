@@ -101,7 +101,7 @@ export const AdminEquipo: React.FC = () => {
       </div>
 
       <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600 leading-relaxed">
-        Los colaboradores entran por <b>lincoin.me/colaboradores</b> con el correo que les asignes,
+        Los colaboradores entran por <b>admin.lincoin.me/colaborador</b> con el correo que les asignes,
         y solo ven las secciones que marques. Al primer ingreso activan su verificación en dos pasos.
       </div>
 
@@ -413,7 +413,7 @@ const ModalInvitar: React.FC<{ onCerrar: () => void; onInvitado: (msg: string) =
     onInvitado(r.correo?.ok
       ? (r.cuentaNueva
           ? `Invitación enviada a ${correo}. Le llega un correo para crear su contraseña; el enlace vence pronto, que lo abra hoy.`
-          : `${correo} ya tenía cuenta: le dimos acceso y le avisamos por correo. Entra con su contraseña en lincoin.me/colaboradores.`)
+          : `${correo} ya tenía cuenta: le dimos acceso y le avisamos por correo. Entra con su contraseña en admin.lincoin.me/colaborador.`)
       : `Acceso creado para ${correo}, pero el correo no salió (${r.correo?.motivo ?? 'sin detalle'}). Usa "Reenviar invitación".`);
   };
 
@@ -427,7 +427,7 @@ const ModalInvitar: React.FC<{ onCerrar: () => void; onInvitado: (msg: string) =
 
         <div className="px-6 py-5 space-y-5 max-h-[70vh] overflow-y-auto">
           <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600 leading-relaxed">
-            Le llega un correo para <b>crear su contraseña</b> y entra por <b>lincoin.me/colaboradores</b>.
+            Le llega un correo para <b>crear su contraseña</b> y entra por <b>admin.lincoin.me/colaborador</b>.
             En el primer ingreso activa su verificación en dos pasos. Solo verá las secciones que marques.
           </div>
 
