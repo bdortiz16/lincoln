@@ -116,8 +116,12 @@ async function anotarEnvio(ip: string, claveCorreo: string) {
   try { await db.from('audit_log').insert({ user_id: null, action: 'otp.send', metadata: { ip: ip || null, correo: claveCorreo, at: new Date().toISOString() } }) } catch { /* */ }
 }
 
-// Espacio fino cada 3 dígitos para leer mejor el código (482 916).
-const spacedCode = (c: string) => c.replace(/(\d{3})(\d{3})/, '$1 $2')
+// El código va SEGUIDO (482916), en el asunto y en el texto: Gmail y el
+// iPhone lo detectan y ponen su propio «Copiar código» / autollenado (un
+// correo no puede tener un botón que copie: no ejecuta código). Con el
+// espacio fino del medio (482 916) no siempre lo reconocían (11 dic). La
+// separación para leerlo la da el letter-spacing del HTML.
+const spacedCode = (c: string) => String(c ?? '').replace(/\s+/g, '')
 const otpEmailHtml = (code: string, name: string, meta: { device?: string; loc?: string; time?: string; userId?: string; intro?: string }) => `
 <!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"></head>
 <body style="margin:0;padding:0;background:#F0EFEB">
