@@ -571,7 +571,18 @@ export const AdminCompliance: React.FC = () => {
                     )}
                     {/* Hallazgos */}
                     <div style={{ background: C.elev, border: `1px solid ${C.border}`, borderRadius: 11, padding: '12px 14px' }}>
-                      <p style={{ fontSize: 10, fontWeight: 700, letterSpacing: '1.2px', color: C.sub, margin: 0 }}>HALLAZGOS TUSDATOS</p>
+                      {/* De qué proveedor es la ficha: decía «TUSDATOS» siempre, aunque la
+                          consulta fuera de Sarblock. TusDatos ya no consulta
+                          (30 oct), pero sus fichas viejas siguen (11 dic). */}
+                      <p style={{ fontSize: 10, fontWeight: 700, letterSpacing: '1.2px', color: C.sub, margin: 0 }}>
+                        {c.proveedor === 'sarblock' ? 'HALLAZGOS · SARBLOCK' : c.proveedor ? `HALLAZGOS · ${String(c.proveedor).toUpperCase()} · CONSULTA ANTIGUA` : 'HALLAZGOS · TUSDATOS · CONSULTA ANTIGUA'}
+                        {c.at ? <span style={{ fontWeight: 400, letterSpacing: 0, marginLeft: 6 }}>· {new Date(c.at).toLocaleDateString('es-CO', { day: 'numeric', month: 'short', year: 'numeric' })}</span> : null}
+                      </p>
+                      {c.proveedor !== 'sarblock' && (
+                        <p style={{ fontSize: 11.5, color: C.sub, margin: '6px 0 0', lineHeight: 1.45 }}>
+                          Ficha de TusDatos, que ya no se usa: no habilita envíos. Al primer envío se vuelve a consultar en Sarblock; sus bloqueos se mantienen hasta que Cumplimiento decida.
+                        </p>
+                      )}
                       <p style={{ fontSize: 12, color: C.text, margin: '8px 0 0', lineHeight: 1.55 }}>
                         {c.nombreCoincide === false
                           ? `El nombre inscrito no corresponde al documento. Según la Registraduría la cédula pertenece a ${c.nombreReal ?? 'otra persona'}.`
