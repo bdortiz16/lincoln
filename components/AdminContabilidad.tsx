@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { BarChart3, Users, Receipt, ArrowLeftRight, RefreshCw, Search, Download, ChevronLeft, AlertTriangle, Check, Power, Plug, X } from 'lucide-react';
+import { BarChart3, Users, Receipt, RefreshCw, Search, Download, ChevronLeft, AlertTriangle, Check, Power, Plug, X } from 'lucide-react';
 import { pedirAdmin } from './adminApi';
-import { AdminOtcSection } from './AdminOtcSection';
 import { descargarReporteContabilidad } from './reporteContabilidad';
 
 // ─────────────────────────────────────────────
@@ -11,14 +10,14 @@ import { descargarReporteContabilidad } from './reporteContabilidad';
 // ganó Lincoin, por mes. Clientes: lo mismo por cliente, y al abrir uno, todo
 // lo que hizo con la factura de cada operación. Facturación: el Siigo de
 // Lincoin, que factura cada cargue y cada conversión (mandato: terceros +
-// comisión con IVA incluido). Mesa OTC: la configuración de la mesa de
-// siempre.
+// comisión con IVA incluido). La configuración de la mesa OTC salió de acá
+// el 11 dic: tiene su propia entrada en el menú (AdminMesaOtc).
 //
 // Los números los calcula el servidor (admin-data contabilidad_resumen) con
 // la misma cuenta que usa la factura: lo que se ve acá es lo que se factura.
 // ─────────────────────────────────────────────
 
-type Pestana = 'resumen' | 'clientes' | 'rechazados' | 'facturacion' | 'mesa';
+type Pestana = 'resumen' | 'clientes' | 'rechazados' | 'facturacion';
 type TipoPeriodo = 'mes' | 'mes_pasado' | 'mes_elegido' | 'rango' | '90d' | 'anio' | 'todo';
 // mes: 'AAAA-MM'; desde y hasta: 'AAAA-MM-DD' (días de Colombia, los dos incluidos).
 type Periodo = { tipo: TipoPeriodo; mes?: string; desde?: string; hasta?: string };
@@ -1245,7 +1244,6 @@ export const AdminContabilidad: React.FC = () => {
     { id: 'clientes', nombre: 'Clientes', icono: Users },
     { id: 'rechazados', nombre: 'Rechazados', icono: AlertTriangle },
     { id: 'facturacion', nombre: 'Facturación Siigo', icono: Receipt },
-    { id: 'mesa', nombre: 'Mesa OTC', icono: ArrowLeftRight },
   ];
 
   return (
@@ -1314,7 +1312,6 @@ export const AdminContabilidad: React.FC = () => {
       {pestana === 'rechazados' && <Rechazados datos={rech} cargando={rechCargando} error={rechError} />}
       {pestana === 'clientes' && <Clientes datos={datos} cargando={cargando} sel={sel} onAviso={(m, ok) => { setAviso({ m, ok }); cargar(); }} />}
       {pestana === 'facturacion' && <Facturacion onAviso={(m, ok) => setAviso({ m, ok })} />}
-      {pestana === 'mesa' && <AdminOtcSection />}
     </div>
   );
 };

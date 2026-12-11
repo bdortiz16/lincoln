@@ -869,7 +869,7 @@ Deno.serve(async (req) => {
     // ── Gates de seguridad (pentest H3) ──────────────────────────────────
     // INTERNO/ADMIN: leer movimientos/saldo de la empresa o convertir sobre la
     // tesorería compartida. Nunca un cliente (ni con anon-key + user_id).
-    const INTERNAL_ONLY = new Set(['movements', 'convert', 'convert_confirm', 'balance', 'breb_crear', 'breb_confirmar', 'motivo_rechazo', 'discover', 'snapshot_finity'])
+    const INTERNAL_ONLY = new Set(['movements', 'convert', 'convert_confirm', 'balance', 'breb_crear', 'breb_confirmar', 'motivo_rechazo', 'discover', 'snapshot_finity', 'pending_crear', 'pending_confirmar', 'pending_listar'])
     if (INTERNAL_ONLY.has(action) && !caller.internal) {
       return json(403, { error: 'forbidden', message: 'Operación restringida.' })
     }
@@ -879,7 +879,7 @@ Deno.serve(async (req) => {
     // candados). Con un JWT de admin se podía mandar Bre-B de la bolsa de
     // Lincoin a cualquier llave sin débito en el libro ni código por
     // operación. Ningún panel las usa directo.
-    const SOLO_SERVICIO = new Set(['create_withdrawal', 'breb_crear', 'breb_confirmar', 'convert', 'convert_confirm'])
+    const SOLO_SERVICIO = new Set(['create_withdrawal', 'breb_crear', 'breb_confirmar', 'convert', 'convert_confirm', 'pending_crear', 'pending_confirmar', 'pending_listar'])
     if (SOLO_SERVICIO.has(action) && !caller.servicio) {
       return json(403, { error: 'forbidden', message: 'Operación restringida.' })
     }
@@ -1991,6 +1991,48 @@ Deno.serve(async (req) => {
       })
       const data = await r.json().catch(() => null)
       await logAudit(caller.userId!, 'finity.convert.confirm', { status: r.status, id, response: data })
+      return json(200, { ok: r.ok, status: r.status, data })
+    }
+
+    // ── Conversión SIN SALDO ("pending funds", 11 dic) ──────────────────
+    // Para la mesa OTC: el cliente manda USDT de su wallet a la de recaudo y
+    // eso tarda; mientras tanto la tasa se mueve. Finity deja crear la orden
+    // ANTES de tener el saldo: bloquea la tasa y no revisa el balance. Cuando
+    // los USDT llegan, se confirma y ahí convierte.
+    //   · crear:     POST /v0/convert/internal/pending-funds
+    //                { fromAsset, toAsset, amount, exchange_rate_id? }
+    //                → { id, status: PENDING_FUNDS, from_amount, to_amount, exchangeRate }
+    //   · confirmar: POST /v0/convert/pending-funds/confirm { id }
+    //                200 SUCCESS (idempotente) · 400 sin saldo todavía ·
+    //                404 no existe · 500 falló la transferencia (vuelve a
+    //                PENDING_FUNDS, se reintenta)
+    //   · listar:    GET /v0/convert/pending-funds?page&limit
+    // La orden no se cancela nunca: pasados 60 min la tasa se va castigando
+    // (−0,15 % a los 60, −0,20 % a los 75…), por eso se confirma apenas hay
+    // fondos. Solo con la llave de servicio (la pide otc-mesa).
+    if (action === 'pending_crear') {
+      const amount = Number(payload.amount)
+      if (!(amount > 0) || !Number.isFinite(amount)) return json(400, { error: 'monto_invalido' })
+      const body: Record<string, unknown> = { fromAsset: 'USD', toAsset: 'COP', amount: Math.round(amount * 100) / 100 }
+      if (payload.exchange_rate_id) body.exchange_rate_id = String(payload.exchange_rate_id)
+      const r = await finityFetch('/v0/convert/internal/pending-funds', { method: 'POST', body: JSON.stringify(body) })
+      const data = await r.json().catch(() => null)
+      await logAudit(caller.userId!, 'finity.pending_funds.crear', { status: r.status, body, response: data, ref: payload.ref ?? null })
+      return json(200, { ok: r.ok, status: r.status, data })
+    }
+    if (action === 'pending_confirmar') {
+      const id = String(payload.id ?? '').trim()
+      if (!id) return json(400, { error: 'missing_id' })
+      const r = await finityFetch('/v0/convert/pending-funds/confirm', { method: 'POST', body: JSON.stringify({ id }) })
+      const data = await r.json().catch(() => null)
+      await logAudit(caller.userId!, 'finity.pending_funds.confirmar', { status: r.status, id, response: data, ref: payload.ref ?? null })
+      return json(200, { ok: r.ok, status: r.status, data })
+    }
+    if (action === 'pending_listar') {
+      const page = Math.max(1, Math.floor(Number(payload.page) || 1))
+      const limit = Math.min(100, Math.max(1, Math.floor(Number(payload.limit) || 50)))
+      const r = await finityFetch(`/v0/convert/pending-funds?page=${page}&limit=${limit}`, { method: 'GET' })
+      const data = await r.json().catch(() => null)
       return json(200, { ok: r.ok, status: r.status, data })
     }
 

@@ -4530,7 +4530,7 @@ Deno.serve(async (req: Request) => {
       // si algo del 2FA falla — lo que se protege es lo que hace daño.
       const SENSITIVE_ADMIN_ACTIONS = new Set([
         // Mueven dinero
-        'admin_credit_balance', 'admin_credit_crypto', 'otc_anular_cierre',
+        'admin_credit_balance', 'admin_credit_crypto', 'otc_anular_cierre', 'otc_recaudo_set',
         'approve_rail_move', 'reject_rail_move', 'tesoreria_movimiento',
         // La caja: abrirla, corregir la apertura, ocultar un movimiento
         'caja_abrir', 'caja_apertura_set', 'mov_ocultar',
@@ -4607,6 +4607,9 @@ Deno.serve(async (req: Request) => {
         'contabilidad_corregir_venta',
         // Anular un cierre OTC completado le descuenta al cliente lo acreditado
         'otc_anular_cierre',
+        // A qué wallet manda el cliente los USDT de la mesa OTC y si el cierre
+        // se paga solo al llegar el depósito
+        'otc_recaudo_set',
       ])
       // save_config guarda el objeto entero y se llama también solo (tasas,
       // paleta): el código se pide únicamente si cambia una clave sensible.
@@ -6845,6 +6848,44 @@ Deno.serve(async (req: Request) => {
       // plata se mueve al final. Si el débito no pasa (el cliente ya usó la
       // plata), se devuelven las dos reservas y no cambia nada. El código 2FA
       // ya se exigió arriba (ACCIONES_CON_CODIGO).
+      // ── Mesa OTC: wallet de recaudo y cierre automático (11 dic) ──
+      // A qué wallet le dice la mesa al cliente que mande los USDT, si se
+      // bloquea la tasa en Finity sin saldo (y con cuánto descuento) y si el
+      // cierre se paga solo cuando el depósito llega a la red. Cambiar esto es
+      // cambiar a dónde va la plata: va con código 2FA en cada cambio
+      // (ACCIONES_CON_CODIGO) y solo lo hace el dueño (no está en
+      // PERMISO_DE_ACCION). Lo lee otc-mesa (recaudoConfig).
+      if (body.action === 'otc_recaudo_set') {
+        const wallet = String(body.wallet ?? '').trim()
+        if (wallet && !/^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(wallet)) {
+          return json({ success: false, error: 'La wallet de recaudo tiene que ser una dirección TRON (empieza por T y tiene 34 caracteres).' }, 400)
+        }
+        const descuentoUsd = Number(body.descuentoUsd)
+        if (!(Number.isFinite(descuentoUsd) && descuentoUsd >= 0 && descuentoUsd <= 100)) {
+          return json({ success: false, error: 'El descuento tiene que estar entre 0 y 100 USD.' }, 400)
+        }
+        const canalPago = String(body.canalPago ?? 'COP_ACH')
+        if (!['COP_BREB', 'COP_ACH', 'COP_C3', 'COP_C4'].includes(canalPago)) {
+          return json({ success: false, error: 'Canal de pago inválido.' }, 400)
+        }
+        const pagoAutomatico = body.pagoAutomatico === true
+        if (pagoAutomatico && !wallet) {
+          return json({ success: false, error: 'Para pagar solo cuando llega el depósito hace falta la wallet de recaudo.' }, 400)
+        }
+        const { data: previo } = await db.from('system_config').select('value').eq('key', 'otc_recaudo').maybeSingle()
+        let antes: any = null
+        try { antes = previo?.value ? JSON.parse(String(previo.value)) : null } catch { antes = null }
+        const nuevo = {
+          wallet: wallet || null, cerrarSinSaldo: body.cerrarSinSaldo === true,
+          descuentoUsd: Math.round(descuentoUsd * 100) / 100, pagoAutomatico, canalPago,
+          actualizadoAt: new Date().toISOString(), actualizadoPor: auth.userId ?? null,
+        }
+        const { error: eCfg } = await db.from('system_config').upsert({ key: 'otc_recaudo', value: JSON.stringify(nuevo) }, { onConflict: 'key' })
+        if (eCfg) return json({ success: false, error: `No se pudo guardar: ${eCfg.message}` }, 500)
+        await auditAdmin(req, 'otc.recaudo_config', { de: antes, a: nuevo, userId: auth.userId })
+        return json({ success: true, recaudo: nuevo })
+      }
+
       if (body.action === 'otc_anular_cierre') {
         const id = String(body.id ?? '').trim()
         const motivo = String(body.motivo ?? '').trim().slice(0, 500)

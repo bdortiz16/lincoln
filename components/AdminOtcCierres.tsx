@@ -5,7 +5,7 @@ import { pedirAdmin } from './adminApi';
 import {
     RefreshCw, Send, X, MessageSquare, CheckCircle2, Clock, XCircle,
     AlertTriangle, Landmark, Wallet, User, Hash, Copy, Lock, Zap, Paperclip,
-    ChevronRight, Bell, BellOff, Plus, ChevronDown, ChevronUp, Settings, Play, Smartphone, Eye,
+    ChevronRight, Bell, BellOff, Plus, ChevronDown, ChevronUp, Settings, Play, Smartphone, Eye, ArrowRight,
 } from 'lucide-react';
 
 // ─────────────────────────────────────────────
@@ -807,6 +807,88 @@ const AvisosTelefono: React.FC = () => {
 };
 
 // ─── Detalle: la orden a la izquierda, el hilo a la derecha ──
+// ─── Recaudo en la red y orden de Finity de un cierre (11 dic) ─────
+// Lo que el pago automático vio en la red TRON y la orden sin saldo con que
+// se bloqueó la tasa en Finity. Con botones para no esperar la vuelta del
+// minuto: revisar la red ahora y confirmar la orden en Finity.
+const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierre, onCambio }) => {
+    const [ocupado, setOcupado] = useState<null | 'red' | 'finity'>(null);
+    const [msg, setMsg] = useState<string | null>(null);
+    const p = cierre.payout ?? {};
+    const f = p.finity;
+    const dep = p.deposito;
+    const vivo = ['esperando_pago', 'pagada', 'cancelada'].includes(String(cierre.status));
+    const tx = (t: string) => (
+        <a key={t} href={`https://tronscan.org/#/transaction/${t}`} target="_blank" rel="noopener noreferrer"
+            style={{ color: VERDE, fontFamily: 'ui-monospace, monospace', fontSize: 11.5 }}>{t.slice(0, 10)}…{t.slice(-6)}</a>
+    );
+    const revisarRed = async () => {
+        setOcupado('red'); setMsg(null);
+        const r = await callMesa('revisar_deposito', { id: cierre.id });
+        setOcupado(null);
+        if (!r?.ok) { setMsg(r?.message ?? r?.error ?? 'No se pudo revisar.'); return; }
+        setMsg(r.pagados?.length ? 'El depósito llegó: el cierre se pagó.' : r.parciales?.length ? 'Llegó solo una parte.' : r.motivo ? `No se pudo leer la red: ${r.motivo}` : 'Todavía no aparece el envío en la red.');
+        onCambio();
+    };
+    const confirmar = async () => {
+        setOcupado('finity'); setMsg(null);
+        const r = await callMesa('finity_confirmar', { id: cierre.id });
+        setOcupado(null);
+        setMsg(r?.mensaje ?? r?.error ?? 'Sin respuesta.');
+        onCambio();
+    };
+    const ESTADO_FIN: Record<string, { t: string; c: string }> = {
+        PENDING_FUNDS: { t: 'Tasa bloqueada · esperando los USDT', c: '#FBBF24' },
+        SUCCESS: { t: 'Convertida', c: VERDE },
+        error: { t: 'No se pudo crear', c: ROJO },
+    };
+    const ef = f ? (ESTADO_FIN[String(f.estado)] ?? { t: String(f.estado), c: TXT2 }) : null;
+    return (
+        <div style={{ borderTop: `1px solid ${BORDE}`, paddingTop: 16 }}>
+            <p style={{ ...ROTULO, marginBottom: 9 }}>Recaudo en la red · Finity</p>
+            <div style={{ background: ELEVADO, border: `1px solid ${BORDE}`, borderRadius: 11, padding: '11px 13px', display: 'flex', flexDirection: 'column', gap: 7 }}>
+                {dep ? (
+                    <>
+                        <Fila icon={CheckCircle2} label="Depósito" valor={<span style={{ color: VERDE, fontWeight: 800 }}>{nf(dep.total)} USDT confirmados</span>} />
+                        <Fila icon={Hash} label={dep.txids?.length > 1 ? 'Transacciones' : 'Transacción'} valor={<span style={{ display: 'inline-flex', flexWrap: 'wrap', gap: 8 }}>{(dep.txids ?? []).map(tx)}</span>} />
+                        <Fila icon={Clock} label="En la red" valor={fecha(dep.bloqueAt)} />
+                    </>
+                ) : p.depositoTardio ? (
+                    <Fila icon={AlertTriangle} label="Depósito" valor={<span style={{ color: '#FBBF24', fontWeight: 700 }}>{nf(p.depositoTardio.total)} USDT llegaron después del plazo · no se pagó solo</span>} />
+                ) : p.depositoParcial ? (
+                    <Fila icon={AlertTriangle} label="Depósito" valor={<span style={{ color: '#FBBF24', fontWeight: 700 }}>Llegaron {nf(p.depositoParcial.total)} de {nf(cierre.from_amount)} USDT</span>} />
+                ) : (
+                    <Fila icon={Clock} label="Depósito" valor={vivo ? 'Todavía no aparece en la red' : '—'} />
+                )}
+                {f && ef && (
+                    <>
+                        <Fila icon={Lock} label="Finity" valor={<span style={{ color: ef.c, fontWeight: 800 }}>{ef.t}</span>} />
+                        {f.monto != null && <Fila icon={Wallet} label="Orden" valor={`${nf(f.monto)} USD${f.descuentoUsd ? ` (${nf(f.descuentoUsd)} menos para comisiones)` : ''}`} />}
+                        {(f.tasaFinal ?? f.tasa) != null && <Fila icon={ArrowRight} label="Tasa Finity" valor={`${nf(f.tasaFinal ?? f.tasa)} · ${nf(f.toAmountFinal ?? f.toAmount, 0)} COP`} />}
+                        {f.ultimoError && f.estado !== 'SUCCESS' && <Fila icon={AlertTriangle} label="Último intento" valor={<span style={{ color: TXT2 }}>{f.ultimoError}{f.intentos ? ` · ${f.intentos} intentos` : ''}</span>} />}
+                        {f.error && <Fila icon={AlertTriangle} label="Motivo" valor={<span style={{ color: ROJO }}>{f.error}</span>} />}
+                    </>
+                )}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+                    {vivo && !dep && cierre.payout?.origen?.coin === 'TRX' && (
+                        <button onClick={revisarRed} disabled={!!ocupado}
+                            style={{ padding: '6px 11px', borderRadius: 8, fontSize: 11.5, fontWeight: 700, color: TXT, background: 'rgba(255,255,255,0.05)', border: `1px solid ${BORDE2}`, opacity: ocupado ? 0.5 : 1 }}>
+                            {ocupado === 'red' ? 'Revisando…' : 'Revisar la red ahora'}
+                        </button>
+                    )}
+                    {f?.ordenId && f.estado !== 'SUCCESS' && (
+                        <button onClick={confirmar} disabled={!!ocupado}
+                            style={{ padding: '6px 11px', borderRadius: 8, fontSize: 11.5, fontWeight: 700, color: TXT, background: 'rgba(255,255,255,0.05)', border: `1px solid ${BORDE2}`, opacity: ocupado ? 0.5 : 1 }}>
+                            {ocupado === 'finity' ? 'Confirmando…' : 'Confirmar en Finity'}
+                        </button>
+                    )}
+                </div>
+                {msg && <p style={{ fontSize: 11.5, color: TXT2, lineHeight: 1.5 }}>{msg}</p>}
+            </div>
+        </div>
+    );
+};
+
 const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => void }> = ({ id, onClose, onCambio }) => {
     const [cierre, setCierre] = useState<any>(null);
     const [cliente, setCliente] = useState<any>(null);
@@ -1209,6 +1291,13 @@ const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => v
                                     </p>
                                 )}
                             </div>
+                        )}
+
+                        {/* Recaudo en la red y orden sin saldo de Finity (11 dic):
+                            si el envío ya llegó, desde qué transacción, y si la
+                            tasa quedó bloqueada en Finity y se confirmó. */}
+                        {cierre.side === 'vende_usdt' && (cierre.payout?.finity || cierre.payout?.deposito || cierre.payout?.depositoParcial || cierre.payout?.depositoTardio || cierre.payout?.origen?.coin === 'TRX') && (
+                            <RecaudoDetalle cierre={cierre} onCambio={() => { cargar(); onCambio(); }} />
                         )}
 
                         <div style={{ borderTop: `1px solid ${BORDE}`, paddingTop: 16 }}>

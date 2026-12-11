@@ -103,11 +103,12 @@ import { AdminOperadores } from './AdminOperadores';
 import { AdminOtcCierres } from './AdminOtcCierres';
 import { AdminApiExterna } from './AdminApiExterna';
 import { AdminCoinsenda } from './AdminCoinsenda';
+import { AdminMesaOtc } from './AdminMesaOtc';
 import { AdminBancosAchMouv } from './AdminBancosAchMouv';
 import { AdminFinityInscripciones } from './AdminFinityInscripciones';
 import { BolsilloDetalle, LincoinUtilidadesDetalle } from './AdminBolsilloDetalle';
 import { sonarCampana, campanaActiva } from './campanaOtc';
-import { Zap, Send, ArrowLeftRight, ArrowLeft, Info, Link2, MessageSquare, Clock, Paperclip } from 'lucide-react';
+import { Zap, Send, ArrowLeftRight, Coins, ArrowLeft, Info, Link2, MessageSquare, Clock, Paperclip } from 'lucide-react';
 import { pedirAdmin, pedirAutorizaciones } from './adminApi';
 import { ReporteFinanciero } from './ReporteFinanciero';
 import { AuditoriaMovimientos } from './AuditoriaMovimientos';
@@ -150,12 +151,14 @@ const FUNCION_DE_TAB: Record<string, string> = {
   overview: 'dashboard', clients: 'clientes', cargues: 'billetera', treasury: 'tesoreria',
   lincoin: 'lincoin', otcCierres: 'otc', coinsenda: 'coinsenda', fallos: 'fallos',
   reports: 'reportes', otcConfig: 'contabilidad',
+  // Mesa OTC (11 dic) era una pestaña de Contabilidad: la misma casilla la abre.
+  mesaOtc: 'contabilidad',
   cumpResumen: 'cumplimiento', compliance: 'cumplimiento', operadores: 'cumplimiento', cupos: 'cumplimiento',
   risk: 'cumplimiento', sarblock: 'cumplimiento', tusdatos: 'cumplimiento', sirel: 'cumplimiento', kyt: 'cumplimiento',
   apiExterna: 'api',
 };
 // Orden en que se busca la primera pestaña del colaborador al entrar.
-const ORDEN_TABS_COLABORADOR = ['overview', 'cargues', 'clients', 'treasury', 'lincoin', 'otcCierres', 'coinsenda', 'fallos', 'reports', 'otcConfig', 'cumpResumen', 'apiExterna'];
+const ORDEN_TABS_COLABORADOR = ['overview', 'cargues', 'clients', 'treasury', 'lincoin', 'otcCierres', 'mesaOtc', 'coinsenda', 'fallos', 'reports', 'otcConfig', 'cumpResumen', 'apiExterna'];
 
 interface SystemAlert {
     id: string;
@@ -298,6 +301,7 @@ const TAB_TITLES: Record<string, string> = {
   tusdatos: 'TusDatos', cumpResumen: 'Cumplimiento', compliance: 'Cumplimiento', risk: 'Lincoin Risk', sarblock: 'Sarblock', cupos: 'Cupos por beneficiario', operadores: 'Operadores', sirel: 'SIREL',
   kyt: 'KYT · Wallets',
   otcCierres: 'Cierres OTC',
+  mesaOtc: 'Mesa OTC',
 };
 
 // Cómo se llama cada pestaña DENTRO de su sección. La primera no puede
@@ -653,7 +657,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
   const primeraTabColaborador = ORDEN_TABS_COLABORADOR.find(t => puedeVerTab(t)) ?? 'overview';
   // Sin rol (equipo sin configurar) se es dueño, igual que en el servidor.
   const esDueno = !rol || rol === 'dueno';
-  const [activeTab, setActiveTab] = useState<'overview' | 'clients' | 'treasury' | 'cargues' | 'lincoin' | 'team' | 'reports' | 'config' | 'security' | 'gasfree' | 'otcConfig' | 'fallos' | 'auditoria' | 'monitoreo' | 'kumplo' | 'tusdatos' | 'cumpResumen' | 'compliance' | 'cupos' | 'operadores' | 'comando' | 'otcCierres' | 'coinsenda' | 'apiExterna'>(soloTesoreria ? 'cargues' : esColaborador ? primeraTabColaborador as any : 'overview');
+  const [activeTab, setActiveTab] = useState<'overview' | 'clients' | 'treasury' | 'cargues' | 'lincoin' | 'team' | 'reports' | 'config' | 'security' | 'gasfree' | 'otcConfig' | 'fallos' | 'auditoria' | 'monitoreo' | 'kumplo' | 'tusdatos' | 'cumpResumen' | 'compliance' | 'cupos' | 'operadores' | 'comando' | 'otcCierres' | 'mesaOtc' | 'coinsenda' | 'apiExterna'>(soloTesoreria ? 'cargues' : esColaborador ? primeraTabColaborador as any : 'overview');
   const [auditRows, setAuditRows] = useState<any[] | null>(null);
   const [auditLoading, setAuditLoading] = useState(false);
   const [adminLogins, setAdminLogins] = useState<{ admins: any[]; activity: any[] } | null>(null);
@@ -6278,6 +6282,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
                             <AdminSidebarItem icon={Users} label="Clientes" active={activeTab === 'clients'} badge={pendingClientsCount > 0 ? pendingClientsCount : undefined} onClick={() => navTo('clients')} />
                             {grupoTesoreria}
                             <AdminSidebarItem icon={MessageSquare} label="Cierres OTC" active={activeTab === 'otcCierres'} badge={otcPend > 0 ? otcPend : undefined} onClick={() => navTo('otcCierres')} />
+                            {/* Mesa OTC: encima de Coinsenda (11 dic, pedido del dueño). */}
+                            <AdminSidebarItem icon={Coins} label="Mesa OTC" active={activeTab === 'mesaOtc'} onClick={() => navTo('mesaOtc')} />
                             <AdminSidebarItem icon={Zap} label="Coinsenda" active={activeTab === 'coinsenda'} onClick={() => navTo('coinsenda')} />
                             <AdminSidebarItem icon={AlertTriangle} label="Fallos" active={activeTab === 'fallos'} badge={failuresCount > 0 ? failuresCount : undefined} onClick={() => navTo('fallos')} />
                         </> },
@@ -6302,9 +6308,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
                             {it('clients', <AdminSidebarItem icon={Users} label="Clientes" active={activeTab === 'clients'} badge={pendingClientsCount > 0 ? pendingClientsCount : undefined} onClick={() => navTo('clients')} />)}
                             {grupoTesoreria}
                             {it('otcCierres', <AdminSidebarItem icon={MessageSquare} label="Cierres OTC" active={activeTab === 'otcCierres'} badge={otcPend > 0 ? otcPend : undefined} onClick={() => navTo('otcCierres')} />)}
+                            {it('mesaOtc', <AdminSidebarItem icon={Coins} label="Mesa OTC" active={activeTab === 'mesaOtc'} onClick={() => navTo('mesaOtc')} />)}
                             {it('coinsenda', <AdminSidebarItem icon={Zap} label="Coinsenda" active={activeTab === 'coinsenda'} onClick={() => navTo('coinsenda')} />)}
                             {it('fallos', <AdminSidebarItem icon={AlertTriangle} label="Fallos" active={activeTab === 'fallos'} badge={failuresCount > 0 ? failuresCount : undefined} onClick={() => navTo('fallos')} />)}
-                        </>, hay: ['clients', 'cargues', 'treasury', 'lincoin', 'otcCierres', 'coinsenda', 'fallos'].some(puedeVerTab) },
+                        </>, hay: ['clients', 'cargues', 'treasury', 'lincoin', 'otcCierres', 'mesaOtc', 'coinsenda', 'fallos'].some(puedeVerTab) },
                         { key: 'finanzas', title: 'Finanzas', items: <>
                             {it('reports', <AdminSidebarItem icon={FileText} label="Reportes" active={activeTab === 'reports'} onClick={() => navTo('reports')} />)}
                             {it('otcConfig', <AdminSidebarItem icon={ArrowLeftRight} label="Contabilidad" active={activeTab === 'otcConfig'} onClick={() => navTo('otcConfig')} />)}
@@ -6532,6 +6539,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
                   <AdminGasFreeSection />
                 </>)}
                 {activeTab === 'otcConfig' && <AdminContabilidad key={entradaConta} />}
+                {activeTab === 'mesaOtc' && <AdminMesaOtc esDueno={esDueno} />}
                 {activeTab === 'coinsenda' && <AdminCoinsenda soloTablero={!esDueno} llaveColaborador={esColaborador && funcionesSet.has('coinsenda_llave')} />}
                 {activeTab === 'otcCierres' && <AdminOtcCierres />}
                 {activeTab === 'apiExterna' && <AdminApiExterna />}

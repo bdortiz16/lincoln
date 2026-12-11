@@ -31,6 +31,9 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { equipoPermite } from '../_shared/equipo.ts'
 import { requireMfaSession, igualSeguro } from '../_shared/admin-auth.ts'
 import { nombreCuenta } from '../_shared/nombre-cuenta.ts'
+import { traeSecretoDeLaBase } from '../_shared/webhook-auth.ts'
+import { reclamarCandado, soltarCandado } from '../_shared/candado.ts'
+import { depositosUsdt, emparejarDeposito, esDireccionTron } from '../_shared/tron-depositos.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_KEY  = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -583,8 +586,10 @@ function paraCliente(c: any) {
   // tasa a la que la mesa vendió (o compró) los USDT y lo que ganó Lincoin:
   // eso nunca lo ve el cliente. payout.correccionesTasa lleva el nombre y el
   // id del operador que corrigió: el cliente ya ve la corrección en el chat.
+  // payout.finity es la orden con la que Lincoin convierte: nombra al aliado
+  // y trae su tasa.
   const payout = c.payout && typeof c.payout === 'object'
-    ? (({ canalPor: _cp, venta: _v, correccionesTasa: _ct, ...p }) => p)(c.payout) : c.payout
+    ? (({ canalPor: _cp, venta: _v, correccionesTasa: _ct, finity: _f, finityAnteriores: _fa, ...p }) => p)(c.payout) : c.payout
   return { ...resto, payout, atendida: !!c.tomada_at }
 }
 
@@ -745,6 +750,459 @@ async function firmarAdjuntos(msgs: any[]): Promise<any[]> {
   return out
 }
 
+// ═══ RECAUDO EN LA RED Y CIERRE SIN SALDO EN FINITY (11 dic) ═══
+// Pedido del dueño: "cerrar sin saldo para no perder en el cierre, mientras
+// se envía de una wallet a otra", "no hacer el cierre hasta que el envío caiga
+// en la wallet asignada" y "apenas llegue el dinero, que pague el cierre".
+//
+//   1. Al quedar fija la tasa del cliente (crear con tasa automática o
+//      fijar_tasa), se crea en Finity una orden SIN SALDO por lo que manda
+//      el cliente MENOS un descuento en dólares (5 por defecto: si el cierre
+//      es de 50.000, la orden es de 49.995). La diferencia cubre las
+//      comisiones de mover los USDT de la wallet de recaudo a Finity. La
+//      orden bloquea la tasa de Finity desde ese momento.
+//   2. El cliente manda los USDT desde su wallet verificada a la wallet de
+//      recaudo y sube la captura: el cierre queda "verificando".
+//   3. Cada minuto (pg_cron) y apenas el cliente marca el pago, se lee la red
+//      TRON: si el envío está confirmado, desde su wallet, por lo acordado o
+//      más, y esa transacción no pagó otro cierre, se paga el cierre solo
+//      (el mismo completar de la mesa) en el canal configurado.
+//   4. Se confirma la orden de Finity (convierte cuando Finity ya ve los
+//      USDT). Si todavía no los ve, se reintenta cada minuto: la orden no
+//      vence, pero después de 60 min su tasa se castiga, así que se avisa.
+//
+// Todo arranca APAGADO: sin la wallet de recaudo y las casillas encendidas
+// (panel → Mesa OTC, solo el dueño y con código 2FA, en admin-data) la mesa
+// funciona como antes. Solo TRON se verifica en la red; un cierre desde
+// Ethereum o BNB Chain lo sigue completando la mesa a mano.
+const RECAUDO_KEY = 'otc_recaudo'
+type RecaudoCfg = {
+  wallet: string | null; cerrarSinSaldo: boolean; descuentoUsd: number
+  pagoAutomatico: boolean; canalPago: string
+}
+const RECAUDO_DEFAULT: RecaudoCfg = { wallet: null, cerrarSinSaldo: false, descuentoUsd: 5, pagoAutomatico: false, canalPago: 'COP_ACH' }
+async function recaudoConfig(): Promise<RecaudoCfg> {
+  try {
+    const { data } = await db.from('system_config').select('value').eq('key', RECAUDO_KEY).maybeSingle()
+    const v = data?.value ? JSON.parse(String(data.value)) : {}
+    const d = Number(v?.descuentoUsd)
+    return {
+      wallet: esDireccionTron(v?.wallet) ? String(v.wallet).trim() : null,
+      cerrarSinSaldo: v?.cerrarSinSaldo === true,
+      descuentoUsd: Number.isFinite(d) && d >= 0 && d <= 100 ? d : RECAUDO_DEFAULT.descuentoUsd,
+      pagoAutomatico: v?.pagoAutomatico === true,
+      canalPago: (CANALES_MESA as readonly string[]).includes(String(v?.canalPago)) ? String(v.canalPago) : RECAUDO_DEFAULT.canalPago,
+    }
+  } catch { return { ...RECAUDO_DEFAULT } }
+}
+
+const TRONSCAN_KEY = (Deno.env.get('TRONSCAN_API_KEY') ?? '').trim()
+const TRONGRID_KEY = (Deno.env.get('TRONGRID_API_KEY') ?? '').trim()
+
+// ¿Este cierre se verifica en la red? Vende USDT y su wallet de origen
+// (verificada en la KYT) es de TRON.
+function origenTron(c: any): string | null {
+  const o = c?.payout?.origen
+  return c?.side === 'vende_usdt' && String(o?.coin ?? '').toUpperCase() === 'TRX' && esDireccionTron(o?.address)
+    ? String(o.address).trim() : null
+}
+
+// finity-proxy con la llave de servicio (las acciones pending_* son solo del
+// servidor). Las dos cabeceras con la misma llave: ver pedirBase.
+async function llamarFinity(action: string, body: Record<string, unknown>): Promise<{ ok: boolean; status: number; data: any } | null> {
+  try {
+    const r = await fetch(`${SUPABASE_URL}/functions/v1/finity-proxy`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` },
+      body: JSON.stringify({ action, ...body }),
+      signal: AbortSignal.timeout(20000),
+    })
+    const d = await r.json().catch(() => null)
+    if (!d || typeof d !== 'object') return { ok: false, status: r.status, data: null }
+    return { ok: d.ok === true, status: Number(d.status ?? r.status), data: d.data ?? null }
+  } catch { return null }
+}
+function leerOrdenFinity(d: any): { id: string | null; estado: string | null; toAmount: number | null; tasa: number | null } {
+  const x = d?.data && typeof d.data === 'object' && !Array.isArray(d.data) && d.data.id ? d.data : d
+  const n = (v: unknown) => { const k = Number(v); return Number.isFinite(k) && k > 0 ? k : null }
+  return {
+    id: x?.id ? String(x.id) : null, estado: x?.status ? String(x.status) : null,
+    toAmount: n(x?.to_amount ?? x?.toAmount), tasa: n(x?.exchangeRate ?? x?.exchange_rate),
+  }
+}
+const motivoFinity = (r: { status: number; data: any } | null): string =>
+  !r ? 'Finity no respondió' : String(r.data?.message ?? r.data?.error ?? `Finity respondió ${r.status}`).slice(0, 200)
+
+// La tasa a la que Lincoin vendió los USDT de este cierre según la orden de
+// Finity, sobre TODO lo que mandó el cliente (los 5 USD retenidos para
+// comisiones también cuentan: lo que Lincoin recibe en COP es to_amount).
+function tasaDeOrdenFinity(c: any): number | null {
+  const f = c?.payout?.finity
+  const toAmount = Number(f?.toAmountFinal ?? f?.toAmount)
+  const usdt = Number(c?.from_amount)
+  return toAmount > 0 && usdt > 0 ? toAmount / usdt : null
+}
+
+// 1. Bloquear la tasa en Finity. No frena el cierre: si Finity falla, el
+// cierre sigue como siempre y la mesa queda avisada.
+async function bloquearTasaFinity(cierreId: string): Promise<void> {
+  const cfg = await recaudoConfig()
+  if (!cfg.cerrarSinSaldo) return
+  const { data: c } = await db.from('otc_closes').select('*').eq('id', cierreId).maybeSingle()
+  const cierre = c as any
+  if (!cierre || cierre.side !== 'vende_usdt' || cierre.status !== 'esperando_pago' || cierre.completada_at) return
+  const monto = Math.round((Number(cierre.from_amount) - cfg.descuentoUsd) * 100) / 100
+  if (!(monto > 0)) return
+  const r = await llamarFinity('pending_crear', { amount: monto, ref: cierre.ref })
+  const o = r?.ok ? leerOrdenFinity(r.data) : null
+  const finity = o?.id
+    ? { ordenId: o.id, estado: o.estado ?? 'PENDING_FUNDS', monto, descuentoUsd: cfg.descuentoUsd, toAmount: o.toAmount, tasa: o.tasa, creadaAt: ahora(), intentos: 0 }
+    : { estado: 'error', monto, descuentoUsd: cfg.descuentoUsd, error: motivoFinity(r), at: ahora() }
+  // Al renegociar la tasa (fijar_tasa otra vez) queda una orden vieja sin
+  // confirmar: Finity no deja cancelarla, y sin confirmar no mueve nada. Se
+  // guarda para que la mesa la vea, y se confirma solo la última.
+  const antes = cierre.payout?.finity
+  const anteriores = antes ? [...(Array.isArray(cierre.payout?.finityAnteriores) ? cierre.payout.finityAnteriores : []), antes].slice(-5) : undefined
+  await db.from('otc_closes').update({
+    payout: { ...(cierre.payout ?? {}), finity, ...(anteriores ? { finityAnteriores: anteriores } : {}) },
+    updated_at: ahora(),
+  }).eq('id', cierre.id).is('completada_at', null)
+  try {
+    await db.from('audit_log').insert({ action: 'otc_manual.finity_bloqueo', metadata: { cierre: cierre.ref, ...finity } })
+  } catch { /* la auditoría no frena */ }
+  if (!o?.id) {
+    await avisarMesa(`Tasa sin bloquear en ${cierre.ref}`, `No se pudo crear la orden sin saldo en Finity (${finity.error}). El cierre sigue; la conversión va a mano.`, `otc-${cierre.ref}`)
+  }
+}
+
+// 4. Confirmar la orden de Finity. 400 = Finity todavía no ve los USDT: no es
+// un error, se reintenta en la próxima vuelta. Idempotente del lado de Finity.
+async function confirmarFinity(cierreId: string): Promise<{ ok: boolean; estado: string; mensaje: string }> {
+  const { data: c } = await db.from('otc_closes').select('*').eq('id', cierreId).maybeSingle()
+  const cierre = c as any
+  const f = cierre?.payout?.finity
+  if (!f?.ordenId) return { ok: false, estado: 'sin_orden', mensaje: 'Este cierre no tiene orden sin saldo en Finity.' }
+  if (f.estado === 'SUCCESS') return { ok: true, estado: 'SUCCESS', mensaje: 'La orden ya estaba confirmada.' }
+  const r = await llamarFinity('pending_confirmar', { id: f.ordenId, ref: cierre.ref })
+  const o = r?.data ? leerOrdenFinity(r.data) : null
+  const intentos = Number(f.intentos ?? 0) + 1
+  let nuevo: Record<string, unknown>
+  let mensaje: string
+  if (r?.ok && o?.estado === 'SUCCESS') {
+    nuevo = { ...f, estado: 'SUCCESS', confirmadaAt: ahora(), toAmountFinal: o.toAmount ?? f.toAmount, tasaFinal: o.tasa ?? f.tasa, intentos, ultimoError: null }
+    mensaje = 'Finity confirmó la conversión.'
+  } else {
+    const ultimoError = r?.status === 400 ? 'Finity todavía no ve el saldo USDT'
+      : r?.status === 404 ? 'Finity no encuentra la orden' : motivoFinity(r)
+    nuevo = { ...f, intentos, ultimoIntentoAt: ahora(), ultimoError }
+    mensaje = ultimoError
+  }
+  const payout = { ...(cierre.payout ?? {}), finity: nuevo }
+  // La utilidad se recalcula con lo que de verdad dio Finity (la tasa se
+  // castiga si se confirma tarde), salvo que la haya escrito la mesa.
+  if (nuevo.estado === 'SUCCESS' && cierre.status === 'completada' && (!cierre.payout?.venta || cierre.payout.venta.auto === true)) {
+    const t = tasaDeOrdenFinity({ ...cierre, payout })
+    if (t) payout.venta = { ...ventaDeMesa(cierre, t), por: 'Finity (orden sin saldo)', at: ahora(), auto: true }
+  }
+  await db.from('otc_closes').update({ payout }).eq('id', cierre.id)
+  try {
+    await db.from('audit_log').insert({ action: 'otc_manual.finity_confirmar', metadata: { cierre: cierre.ref, ordenId: f.ordenId, estado: nuevo.estado, intentos, error: nuevo.ultimoError ?? null } })
+  } catch { /* la auditoría no frena */ }
+  // Después de una hora sin confirmar, la tasa de Finity ya se castiga:
+  // se avisa una vez (a los 60 intentos, uno por minuto) para que la mesa
+  // revise si los USDT llegaron a Finity.
+  if (nuevo.estado !== 'SUCCESS' && intentos === 60) {
+    await avisarMesa(`Finity sin confirmar en ${cierre.ref}`, `La orden sin saldo lleva una hora sin confirmarse (${mensaje}). Revisa que los USDT hayan llegado a Finity: la tasa ya se está castigando.`, `otc-fin-${cierre.ref}`)
+  }
+  return { ok: nuevo.estado === 'SUCCESS', estado: String(nuevo.estado), mensaje }
+}
+
+// 3. Vigilar la red y pagar. `soloId`: revisar uno (al marcar el pago).
+const TTL_TX_USADA = 10 * 365 * 86_400   // una transacción paga UN cierre, para siempre
+async function vigilarDepositos(soloId?: string): Promise<{ revisados: number; pagados: string[]; parciales: string[]; finity: number; motivo?: string }> {
+  const out = { revisados: 0, pagados: [] as string[], parciales: [] as string[], finity: 0 } as { revisados: number; pagados: string[]; parciales: string[]; finity: number; motivo?: string }
+  const cfg = await recaudoConfig()
+
+  if (cfg.pagoAutomatico && cfg.wallet) {
+    // También los que se cancelaron por vencerse el plazo en las últimas 6 h:
+    // el plazo es para mandar Y subir la captura, y quien mandó a tiempo pero
+    // subió la captura tarde no tiene por qué perder el cierre. La red dice a
+    // qué hora llegó: si fue dentro del plazo, se reabre y se paga; si fue
+    // después, se avisa a la mesa y no se paga solo.
+    let q = db.from('otc_closes').select('*')
+      .in('status', ['esperando_pago', 'pagada', 'cancelada']).eq('side', 'vende_usdt').is('completada_at', null)
+      .gte('created_at', new Date(Date.now() - 3 * 86_400_000).toISOString())
+      .order('created_at', { ascending: true }).limit(50)
+    if (soloId) q = q.eq('id', soloId)
+    const { data: vivos } = await q
+    const hace6h = Date.now() - 6 * 3_600_000
+    const cierres = ((vivos ?? []) as any[]).filter(c => origenTron(c) && (c.status !== 'cancelada'
+      || (/^Venció el plazo/.test(String(c.motivo_cierre ?? '')) && new Date(c.cancelada_at ?? 0).getTime() > hace6h)))
+    out.revisados = cierres.length
+    if (cierres.length) {
+      const margen = 5 * 60_000
+      const desdeMs = Math.min(...cierres.map(c => new Date(c.created_at).getTime())) - margen
+      const dep = await depositosUsdt(cfg.wallet, desdeMs, { tronscanKey: TRONSCAN_KEY, trongridKey: TRONGRID_KEY })
+      if (!dep.ok) {
+        out.motivo = dep.motivo
+        console.warn('[otc-mesa] no se pudo leer la red TRON:', dep.motivo)
+      } else {
+        // Las transacciones que ya pagaron un cierre (de los últimos 7 días):
+        // no se ofrecen a otro. El candado de abajo es el que garantiza que
+        // una transacción pague UNA sola vez aunque dos vueltas corran juntas.
+        const { data: conDep } = await db.from('otc_closes').select('payout')
+          .not('payout->deposito', 'is', null).gte('created_at', new Date(Date.now() - 7 * 86_400_000).toISOString())
+        const usados = new Set<string>()
+        for (const x of (conDep ?? []) as any[]) for (const t of (x?.payout?.deposito?.txids ?? [])) usados.add(String(t))
+
+        for (const cierre of cierres) {
+          const origen = origenTron(cierre)!
+          const monto = Number(cierre.from_amount)
+          const m = emparejarDeposito(dep.lista, { origen, monto, desdeMs: new Date(cierre.created_at).getTime() - margen, usados })
+          if (!m.completo) {
+            // Llegó una parte: se dice una vez por cada monto nuevo.
+            if (m.total > 0 && Number(cierre.payout?.depositoParcial?.total ?? 0) !== m.total) {
+              await db.from('otc_closes').update({ payout: { ...(cierre.payout ?? {}), depositoParcial: { total: m.total, txids: m.deps.map(d => d.txid), at: ahora() } } }).eq('id', cierre.id)
+              await escribirMensaje(cierre.id, 'sistema', `Llegaron ${m.total.toLocaleString('es-CO', { maximumFractionDigits: 6 })} de ${monto.toLocaleString('es-CO', { maximumFractionDigits: 6 })} USDT a la wallet de recaudo. El cierre se paga cuando llegue el total.`)
+              await avisarMesa(`Pago parcial en ${cierre.ref}`, `Llegaron ${m.total} de ${monto} USDT desde la wallet del cliente.`, `otc-${cierre.ref}`)
+              out.parciales.push(cierre.ref)
+            }
+            continue
+          }
+          if (cierre.status === 'cancelada') {
+            const venceMs = new Date(cierre.vence_at ?? 0).getTime()
+            const aTiempo = venceMs > 0 && m.deps.every(d => d.at <= venceMs + 2 * 60_000)
+            if (!aTiempo) {
+              if (!cierre.payout?.depositoTardio) {
+                await db.from('otc_closes').update({ payout: { ...(cierre.payout ?? {}), depositoTardio: { total: m.total, txids: m.deps.map(d => d.txid), at: ahora() } } }).eq('id', cierre.id)
+                await avisarMesa(`Depósito tardío en ${cierre.ref}`, `Llegaron ${m.total} USDT después de que venció el plazo. No se pagó solo: si corresponde, fija la tasa de nuevo y complétalo.`, `otc-${cierre.ref}`)
+              }
+              continue
+            }
+          }
+          // Cada transacción, una sola vez y para un solo cierre.
+          const tomadas: string[] = []
+          let libre = true
+          for (const d of m.deps) {
+            const res = await reclamarCandado(db, `otc-tx:${d.txid}`, TTL_TX_USADA, cierre.user_id ?? null, 'otc_deposito')
+            if (res !== 'ok') { libre = false; usados.add(d.txid); break }
+            tomadas.push(d.txid)
+          }
+          if (!libre) { for (const t of tomadas) await soltarCandado(db, `otc-tx:${t}`); continue }
+          for (const t of tomadas) usados.add(t)
+
+          const deposito = {
+            red: 'TRX', desde: origen, hacia: cfg.wallet, total: m.total, txids: tomadas,
+            fuente: m.deps[0]?.fuente ?? null, bloqueAt: new Date(m.deps[m.deps.length - 1].at).toISOString(), detectadoAt: ahora(),
+          }
+          if (cierre.status === 'cancelada') {
+            // Reabrir con CAS: solo si sigue cancelada por el plazo y nunca se
+            // acreditó. Queda 'pagada' (verificando) y de ahí se completa.
+            const { data: reabierto } = await db.from('otc_closes')
+              .update({ status: 'pagada', pagada_at: ahora(), cancelada_at: null, motivo_cierre: null, updated_at: ahora() })
+              .eq('id', cierre.id).eq('status', 'cancelada').is('completada_at', null).select('id')
+            if (!reabierto?.length) { for (const t of tomadas) await soltarCandado(db, `otc-tx:${t}`); continue }
+            cierre.status = 'pagada'
+            await escribirMensaje(cierre.id, 'sistema', 'Tu envío llegó dentro del plazo: la solicitud se reabrió.')
+          }
+          const corto = tomadas.length === 1 ? `transacción ${tomadas[0].slice(0, 10)}…` : `${tomadas.length} transacciones`
+          await escribirMensaje(cierre.id, 'sistema', `Confirmamos en la red TRON ${m.total.toLocaleString('es-CO', { maximumFractionDigits: 6 })} USDT desde tu wallet verificada (${corto}).`)
+
+          const bloqueo = await cuentaBloqueada(String(cierre.user_id))
+          const destino = cfg.canalPago
+          if (bloqueo || !(Number(cierre.to_amount) > 0) || !cierre.rate_final) {
+            // El depósito queda anotado (su transacción ya es de este cierre),
+            // pero no se paga: la mesa decide.
+            await db.from('otc_closes').update({ payout: { ...(cierre.payout ?? {}), deposito } }).eq('id', cierre.id)
+            await avisarMesa(`Depósito sin pagar en ${cierre.ref}`, bloqueo ? `Llegaron los USDT pero ${bloqueo.replace('Esta cuenta', 'la cuenta del cliente')}` : 'Llegaron los USDT pero el cierre no tiene tasa o monto: complétalo a mano.', `otc-${cierre.ref}`)
+            continue
+          }
+          const tv = tasaDeOrdenFinity(cierre)
+          const res = await completarCierre(cierre, destino, tv, 'Pago automático', { deposito }, { ventaAuto: !!tv })
+          if (res.status === 200 && !res.body?.yaEstaba) {
+            out.pagados.push(cierre.ref)
+            try {
+              await db.from('audit_log').insert({ user_id: cierre.user_id, action: 'otc_manual.pago_automatico', metadata: { cierre: cierre.ref, ...deposito, acreditado: res.body?.acreditado, billetera: destino } })
+            } catch { /* la auditoría no frena */ }
+            await avisarMesa(`Cierre ${cierre.ref} pagado`, `Llegaron ${m.total} USDT y se acreditaron ${Number(res.body?.acreditado ?? 0).toLocaleString('es-CO', { maximumFractionDigits: 0 })} COP al cliente.`, `otc-${cierre.ref}`)
+            if (cierre.payout?.finity?.ordenId) await confirmarFinity(cierre.id).catch(() => null)
+          } else if (res.status !== 200) {
+            // Un crédito que NO se hizo (falla segura o el cierre cambió) suelta
+            // las transacciones para el próximo intento. Una acreditación
+            // incierta las deja tomadas: pagar otra vez sería pagar dos veces.
+            if (res.body?.error !== 'acreditacion_incierta') {
+              for (const t of tomadas) await soltarCandado(db, `otc-tx:${t}`)
+            }
+            await avisarMesa(`No se pudo pagar ${cierre.ref}`, `Llegaron los USDT pero el pago automático falló: ${res.body?.message ?? res.body?.error ?? res.status}`, `otc-${cierre.ref}`)
+          }
+        }
+      }
+    }
+  }
+
+  // Las órdenes de Finity de cierres ya pagados que siguen sin confirmar
+  // (pagados a mano o en una vuelta en que Finity no veía el saldo).
+  if (!soloId) {
+    const { data: pend } = await db.from('otc_closes').select('id')
+      .eq('status', 'completada').eq('payout->finity->>estado', 'PENDING_FUNDS')
+      .gte('completada_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).limit(20)
+    for (const x of (pend ?? []) as any[]) { await confirmarFinity(x.id).catch(() => null); out.finity++ }
+  }
+  return out
+}
+
+// Lo que se le dice al cliente sobre a dónde mandar los USDT, si la mesa
+// tiene wallet de recaudo y el cierre se verifica en la red.
+async function instruccionRecaudo(c: any): Promise<string | null> {
+  const cfg = await recaudoConfig()
+  const origen = origenTron(c)
+  if (!cfg.wallet || !origen) return null
+  return `Envía ${Number(c.from_amount).toLocaleString('es-CO', { maximumFractionDigits: 6 })} USDT por TRON (TRC20) desde tu wallet verificada ${origen} `
+    + `a la wallet de recaudo de Lincoin: ${cfg.wallet}. Sube la captura del envío: `
+    + (cfg.pagoAutomatico ? 'confirmamos el envío en la red y el cierre se paga apenas llegue.' : 'la mesa confirma el envío en la red y libera el pago.')
+}
+
+// El acreditado de un cierre: lo usan «Completar» de la mesa y el pago
+// automático cuando el depósito llega a la wallet de recaudo (11 dic). Una
+// sola implementación a propósito: el CAS, la reversa si el saldo falla y la
+// acreditación incierta tienen que ser las mismas por las dos puertas.
+// `por` es quien completa (el operador o «Pago automático»); `extra` se
+// suma al payout (el depósito que lo pagó, por ejemplo).
+async function completarCierre(
+  cierre: any, destino: string, tasaVenta: number | null, por: string | null,
+  extra: Record<string, unknown> = {}, opts: { ventaAuto?: boolean } = {},
+): Promise<{ status: number; body: any }> {
+  // CAS sobre el estado: es el ÚNICO seguro contra completar dos veces —
+  // dos clicks, dos pestañas o un reintento de red. Se toma ANTES de mover
+  // plata, para que el acreditado corra una sola vez.
+  // Solo desde un estado vivo explícito: con un simple "distinto de
+  // completada" también pasaba una cancelada que se cancelaba en paralelo.
+  const COMPLETABLES = ['abierta', 'en_proceso', 'esperando_pago', 'pagada']
+  const payoutAntes = cierre.payout ?? null
+  const { data: ok, error: errCas } = await db.from('otc_closes').update({
+    status: 'completada', completada_at: ahora(), updated_at: ahora(),
+    // Dónde quedó acreditado, y quién lo eligió. Es lo que leen el
+    // detalle, la anulación y la pantalla del cliente (sin canalPor: ver
+    // paraCliente).
+    payout: { ...(payoutAntes ?? {}), ...extra, wallet: destino, canalPor: por },
+  }).eq('id', cierre.id).in('status', COMPLETABLES)
+    // Nunca un cierre que ya se acreditó alguna vez, aunque una escritura
+    // vieja lo haya devuelto a un estado vivo.
+    .is('completada_at', null)
+    .not('rate_final', 'is', null).gt('to_amount', 0)
+    // Se acredita lo que dice la fila EN ESTE MOMENTO, no lo leído antes:
+    // si otro operador fijó otra tasa entre la lectura y aquí, el monto
+    // viejo ya no es el que se le prometió al cliente.
+    .select('id, to_amount, rate_final, rate_cotizada')
+  if (errCas) return { status: 500, body: { ok: false, error: errCas.message, message: 'No se pudo completar. No se acreditó nada.' } }
+  if (!ok?.length) {
+    // Antes esto respondía "ok, ya estaba" pasara lo que pasara: un cierre
+    // que se cancelaba en paralelo se mostraba a la mesa como completado.
+    const { data: ahoraEs } = await db.from('otc_closes').select('status').eq('id', cierre.id).maybeSingle()
+    if ((ahoraEs as any)?.status === 'completada') return { status: 200, body: { ok: true, yaEstaba: true } }
+    return { status: 409, body: { ok: false, error: 'estado_invalido', message: 'El cierre cambió de estado mientras tanto. Recarga: no se acreditó nada.' } }
+  }
+  const fila = ok[0] as any
+  const acreditar = Number(fila.to_amount)
+  // La utilidad con lo que quedó EN LA FILA (lo que de verdad se acredita),
+  // no con lo leído antes del CAS.
+  const venta = tasaVenta
+    // `auto`: la tasa salió de la orden de Finity sin saldo, no la escribió
+    // la mesa. Al confirmarse la orden se actualiza con la tasa real
+    // (confirmarFinity); una escrita por la mesa no se toca.
+    ? { ...ventaDeMesa({ side: cierre.side, from_amount: cierre.from_amount, to_amount: fila.to_amount }, tasaVenta), por: por, at: ahora(), ...(opts.ventaAuto ? { auto: true } : {}) }
+    : null
+
+  // Completar es lo que ACREDITA. Antes solo cambiaba el estado: el cierre
+  // quedaba "completado" y el cliente sin su plata ni el movimiento.
+  const { data: res, error: errSaldo } = await db.rpc('adjust_balances', {
+    p_user_id: cierre.user_id, p_fiat: { [destino]: acreditar },
+  })
+  // ¿La base CONTESTÓ? adjust_balances es una sola transacción: si devolvió
+  // {error} o lanzó un error de Postgres (trae código), no movió nada y se
+  // puede deshacer el completado para reintentar. Si la respuesta se perdió
+  // en la red (sin código), el saldo pudo haber quedado acreditado:
+  // devolver el cierre a su estado dejaba completarlo otra vez —un segundo
+  // crédito—. Ahí el cierre se queda completado y la mesa lo verifica.
+  const fallaSegura = !!(res as any)?.error || (!!errSaldo && !!errSaldo.code)
+  if (fallaSegura) {
+    // No se acreditó: el cierre NO puede quedar completado. Se devuelve al
+    // estado anterior para que se pueda reintentar, en vez de dejar un
+    // "completado" que no movió nada.
+    await db.from('otc_closes').update({ status: cierre.status, completada_at: null, payout: payoutAntes, updated_at: ahora() }).eq('id', cierre.id).eq('status', 'completada')
+    const detalle = errSaldo?.message ?? (res as any)?.error
+    // El detalle técnico va a la mesa (respuesta), no al hilo del cliente.
+    await escribirMensaje(cierre.id, 'sistema', 'No se pudo acreditar el saldo todavía. El cierre sigue abierto y la mesa lo revisa.')
+    return { status: 500, body: { ok: false, error: 'no_acreditado', message: `No se pudo acreditar el saldo: ${detalle}. El cierre quedó como estaba.` } }
+  }
+  if (errSaldo) {
+    const nota = `Acreditación INCIERTA (${new Date().toISOString()}): se pidió acreditar ${acreditar} ${destino} y la respuesta no llegó (${errSaldo.message}). Verificar el saldo del cliente antes de cargar nada a mano.`
+    await db.from('otc_closes').update({
+      payout: { ...(payoutAntes ?? {}), ...extra, wallet: destino, canalPor: por, acreditacion: 'incierta', ...(venta ? { venta } : {}) },
+      notas_internas: [cierre.notas_internas, nota].filter(Boolean).join('\n'),
+      updated_at: ahora(),
+    }).eq('id', cierre.id)
+    console.error('[otc-mesa] acreditación incierta', cierre.id, errSaldo.message)
+    await avisarMesa(`Revisar acreditación de ${cierre.ref}`, 'La respuesta del saldo no llegó. Verifica si el cliente recibió la plata antes de cargar nada a mano.', `otc-${cierre.ref}`)
+    return { status: 502, body: {
+      ok: false, error: 'acreditacion_incierta',
+      message: 'No llegó la confirmación del saldo. El cierre quedó completado para que NO se acredite dos veces: revisa el saldo del cliente; si no se acreditó, cárgalo a mano.',
+    } }
+  }
+
+  // La utilidad queda en el cierre: la mesa la ve en el detalle, la
+  // contabilidad la toma como registrada (liquidacion-lincoin.ts) y el
+  // cliente no la ve (paraCliente la quita). La plata ya está acreditada:
+  // si esto falla no se deshace nada; se le dice a la mesa para que no
+  // crea que quedó guardada.
+  let ventaGuardada = true
+  if (venta) {
+    const { error: eV } = await db.from('otc_closes').update({
+      payout: { ...(payoutAntes ?? {}), ...extra, wallet: destino, canalPor: por, venta },
+    }).eq('id', cierre.id)
+    if (eV) { ventaGuardada = false; console.error('[otc-mesa] utilidad sin guardar en el cierre', cierre.id, eV.message) }
+  }
+
+  // El movimiento. Si esto fallara, la plata ya esta bien y lo que falta es
+  // el registro — se dice en el hilo en vez de callarlo.
+  const tasa = Number(fila.rate_final ?? fila.rate_cotizada) || null
+  const sinRegistro = async (motivo: string) => {
+    await escribirMensaje(cierre.id, 'sistema', 'Saldo acreditado. El movimiento todavía no aparece en tu historial: la mesa ya fue avisada.')
+    console.error('[otc-mesa] movimiento sin registrar', cierre.id, motivo)
+    await avisarMesa(`Movimiento sin registrar en ${cierre.ref}`, 'El saldo se acreditó pero el movimiento no quedó en el historial del cliente.', `otc-${cierre.ref}`)
+  }
+  try {
+    // supabase-js no lanza: el error viene en la respuesta. Con solo el
+    // try/catch, un insert rechazado pasaba callado.
+    const { error: errMov } = await db.from('transactions').insert({
+      user_id: cierre.user_id, type: 'convert', amount: acreditar, currency: destino, status: 'Completado',
+      raw_data: {
+        title: `${cierre.from_currency} → ${cierre.to_currency} · Mesa OTC ${cierre.ref}`,
+        initials: 'FX',
+        fromCurrency: cierre.from_currency, fromAmount: Number(cierre.from_amount),
+        destAmount: acreditar, mouvRate: tasa,
+        source: 'OTC_MANUAL', otcRef: cierre.ref, otcCloseId: cierre.id,
+        // El cliente RECIBE: el movimiento va en positivo. Se dice
+        // explicito y no se deja deducir -- un signo al reves en un
+        // movimiento de dinero no es un detalle de estilo.
+        direccion: 'in',
+        completadaPor: por,
+        // La utilidad de la mesa NO va aquí: el cliente lee sus propios
+        // movimientos con select('*'). Queda en el cierre (payout.venta),
+        // que solo lee el servidor, y de ahí la toma la contabilidad.
+      },
+    })
+    if (errMov) await sinRegistro(errMov.message)
+  } catch (e: any) {
+    await sinRegistro(String(e?.message ?? e))
+  }
+
+  await escribirMensaje(cierre.id, 'sistema',
+    `Cierre completado. Se acreditaron `
+    + `${acreditar.toLocaleString('es-CO', { maximumFractionDigits: cierre.to_currency === 'COP' ? 0 : 2 })} ${cierre.to_currency} en ${NOMBRE_BILLETERA[destino] ?? destino}.`)
+  return { status: 200, body: { ok: true, acreditado: acreditar, billetera: destino, venta, ventaGuardada } }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
 
@@ -752,6 +1210,16 @@ Deno.serve(async (req) => {
     const payload = await req.json().catch(() => ({})) as Record<string, any>
     const action = String(payload.action ?? '')
     if (!action) return json(400, { ok: false, error: 'falta action' })
+
+    // La vuelta de cada minuto (pg_cron): la autoriza la clave que la base
+    // genera para sí misma (aviso_secret) o la llave de servicio. No trae
+    // sesión de nadie, por eso va antes de validCaller.
+    if (action === 'vigilar_depositos') {
+      const bearer = (req.headers.get('authorization') ?? '').replace(/^Bearer\s+/i, '').trim()
+      const autorizado = (!!SERVICE_KEY && igualSeguro(bearer, SERVICE_KEY)) || await traeSecretoDeLaBase(req, db)
+      if (!autorizado) return json(403, { ok: false, error: 'forbidden' })
+      return json(200, { ok: true, ...(await vigilarDepositos()) })
+    }
 
     const caller = await validCaller(req, payload)
     if (!caller.ok) return json(401, { ok: false, error: 'unauthorized' })
@@ -763,7 +1231,7 @@ Deno.serve(async (req) => {
     }
 
     // Acciones que solo puede hacer la mesa.
-    const SOLO_MESA = new Set(['lista', 'tomar', 'fijar_tasa', 'corregir_tasa', 'completar', 'registrar_venta', 'cancelar_mesa', 'notas', 'resumen', 'config_get', 'config_set'])
+    const SOLO_MESA = new Set(['lista', 'tomar', 'fijar_tasa', 'corregir_tasa', 'completar', 'registrar_venta', 'cancelar_mesa', 'notas', 'resumen', 'config_get', 'config_set', 'revisar_deposito', 'finity_confirmar', 'finity_ordenes'])
     if (SOLO_MESA.has(action) && !caller.admin) {
       return json(403, { ok: false, error: 'solo la mesa' })
     }
@@ -933,6 +1401,13 @@ Deno.serve(async (req) => {
         await db.from('otc_closes').update({ notas_internas: `Sin cotización automática: ${String(motivo).slice(0, 500)}` }).eq('id', creada.id)
       }
 
+      if (conTasa && side === 'vende_usdt') {
+        const ins = await instruccionRecaudo(creada)
+        if (ins) await escribirMensaje(creada.id, 'sistema', ins)
+        // La tasa del cliente quedó fija: se bloquea también la de Finity.
+        await bloquearTasaFinity(creada.id).catch(e => console.error('[otc-mesa] bloqueo Finity', creada.ref, e?.message ?? e))
+      }
+
       const nota = String(payload.nota ?? '').trim()
       if (nota) {
         await escribirMensaje(creada.id, 'cliente', nota.slice(0, 2000), { autorId: uid, autorNom: caller.nombre ?? undefined })
@@ -1025,11 +1500,19 @@ Deno.serve(async (req) => {
           .select('id, full_name, email, company_name, phone, kyc_status').eq('id', r.cierre.user_id).maybeSingle()
         cliente = u ?? null
       }
+      // A dónde mandar los USDT (si la mesa tiene wallet de recaudo y el
+      // cierre se verifica en la red TRON). La pantalla la muestra con copiar.
+      let recaudo: { wallet: string; red: string; automatico: boolean } | null = null
+      if (['esperando_pago', 'pagada'].includes(String(r.cierre.status)) && origenTron(r.cierre)) {
+        const cfg = await recaudoConfig()
+        if (cfg.wallet) recaudo = { wallet: cfg.wallet, red: 'TRON (TRC20)', automatico: cfg.pagoAutomatico }
+      }
       return json(200, {
         ok: true,
         cierre: caller.admin ? r.cierre : paraCliente(r.cierre),
         mensajes: msgs,
         cliente,
+        recaudo,
       })
     }
 
@@ -1156,6 +1639,11 @@ Deno.serve(async (req) => {
         + `Tienes ${mins} minutos para enviar y subir el comprobante.`)
       if (instrucciones) {
         await escribirMensaje(r.cierre.id, 'mesa', instrucciones.slice(0, 4000), { autorId: caller.userId, autorNom: caller.nombre ?? undefined })
+      }
+      if (r.cierre.side === 'vende_usdt') {
+        const ins = await instruccionRecaudo(r.cierre)
+        if (ins) await escribirMensaje(r.cierre.id, 'sistema', ins)
+        await bloquearTasaFinity(r.cierre.id).catch(e => console.error('[otc-mesa] bloqueo Finity', r.cierre.ref, e?.message ?? e))
       }
       return json(200, { ok: true, toAmount: to, venceAt: vence, ventanaMin: mins })
     }
@@ -1284,6 +1772,11 @@ Deno.serve(async (req) => {
       await avisarMesa(`Pago declarado en ${r.cierre.ref}`,
         `${caller.nombre ?? 'El cliente'} subio comprobante por ${Number(r.cierre.from_amount).toLocaleString('es-CO', { maximumFractionDigits: 2 })} ${r.cierre.from_currency}. Falta verificar y liberar.`,
         `otc-${r.cierre.ref}`)
+      // Si el envío ya está en la red, se paga sin esperar la vuelta del
+      // minuto. En segundo plano: la respuesta al cliente no espera a TronScan.
+      const revisar = vigilarDepositos(r.cierre.id).catch(e => console.error('[otc-mesa] revisar depósito', r.cierre.ref, e?.message ?? e))
+      const er = (globalThis as any).EdgeRuntime
+      if (er?.waitUntil) er.waitUntil(revisar); else await revisar
       return json(200, { ok: true })
     }
 
@@ -1351,132 +1844,15 @@ Deno.serve(async (req) => {
         tasaVenta = t
       }
 
-      // CAS sobre el estado: es el ÚNICO seguro contra completar dos veces —
-      // dos clicks, dos pestañas o un reintento de red. Se toma ANTES de mover
-      // plata, para que el acreditado corra una sola vez.
-      // Solo desde un estado vivo explícito: con un simple "distinto de
-      // completada" también pasaba una cancelada que se cancelaba en paralelo.
-      const COMPLETABLES = ['abierta', 'en_proceso', 'esperando_pago', 'pagada']
-      const payoutAntes = r.cierre.payout ?? null
-      const { data: ok, error: errCas } = await db.from('otc_closes').update({
-        status: 'completada', completada_at: ahora(), updated_at: ahora(),
-        // Dónde quedó acreditado, y quién lo eligió. Es lo que leen el
-        // detalle, la anulación y la pantalla del cliente (sin canalPor: ver
-        // paraCliente).
-        payout: { ...(payoutAntes ?? {}), wallet: destino, canalPor: caller.nombre ?? null },
-      }).eq('id', r.cierre.id).in('status', COMPLETABLES)
-        // Nunca un cierre que ya se acreditó alguna vez, aunque una escritura
-        // vieja lo haya devuelto a un estado vivo.
-        .is('completada_at', null)
-        .not('rate_final', 'is', null).gt('to_amount', 0)
-        // Se acredita lo que dice la fila EN ESTE MOMENTO, no lo leído antes:
-        // si otro operador fijó otra tasa entre la lectura y aquí, el monto
-        // viejo ya no es el que se le prometió al cliente.
-        .select('id, to_amount, rate_final, rate_cotizada')
-      if (errCas) return json(500, { ok: false, error: errCas.message, message: 'No se pudo completar. No se acreditó nada.' })
-      if (!ok?.length) {
-        // Antes esto respondía "ok, ya estaba" pasara lo que pasara: un cierre
-        // que se cancelaba en paralelo se mostraba a la mesa como completado.
-        const { data: ahoraEs } = await db.from('otc_closes').select('status').eq('id', r.cierre.id).maybeSingle()
-        if ((ahoraEs as any)?.status === 'completada') return json(200, { ok: true, yaEstaba: true })
-        return json(409, { ok: false, error: 'estado_invalido', message: 'El cierre cambió de estado mientras tanto. Recarga: no se acreditó nada.' })
+      {
+        // Sin tasa de venta escrita, la de la orden sin saldo de Finity (si hay).
+        const tvFinity = tasaVenta ? null : tasaDeOrdenFinity(r.cierre)
+        const res = await completarCierre(r.cierre, destino, tasaVenta ?? tvFinity, caller.nombre ?? null, {}, { ventaAuto: !!tvFinity })
+        // Completado a mano: si había una orden de Finity sin saldo, se
+        // intenta confirmar ya (los USDT ya llegaron, si la mesa completa).
+        if (res.status === 200 && !res.body?.yaEstaba) await confirmarFinity(r.cierre.id).catch(() => null)
+        return json(res.status, res.body)
       }
-      const fila = ok[0] as any
-      const acreditar = Number(fila.to_amount)
-      // La utilidad con lo que quedó EN LA FILA (lo que de verdad se acredita),
-      // no con lo leído antes del CAS.
-      const venta = tasaVenta
-        ? { ...ventaDeMesa({ side: r.cierre.side, from_amount: r.cierre.from_amount, to_amount: fila.to_amount }, tasaVenta), por: caller.nombre ?? null, at: ahora() }
-        : null
-
-      // Completar es lo que ACREDITA. Antes solo cambiaba el estado: el cierre
-      // quedaba "completado" y el cliente sin su plata ni el movimiento.
-      const { data: res, error: errSaldo } = await db.rpc('adjust_balances', {
-        p_user_id: r.cierre.user_id, p_fiat: { [destino]: acreditar },
-      })
-      // ¿La base CONTESTÓ? adjust_balances es una sola transacción: si devolvió
-      // {error} o lanzó un error de Postgres (trae código), no movió nada y se
-      // puede deshacer el completado para reintentar. Si la respuesta se perdió
-      // en la red (sin código), el saldo pudo haber quedado acreditado:
-      // devolver el cierre a su estado dejaba completarlo otra vez —un segundo
-      // crédito—. Ahí el cierre se queda completado y la mesa lo verifica.
-      const fallaSegura = !!(res as any)?.error || (!!errSaldo && !!errSaldo.code)
-      if (fallaSegura) {
-        // No se acreditó: el cierre NO puede quedar completado. Se devuelve al
-        // estado anterior para que se pueda reintentar, en vez de dejar un
-        // "completado" que no movió nada.
-        await db.from('otc_closes').update({ status: r.cierre.status, completada_at: null, payout: payoutAntes, updated_at: ahora() }).eq('id', r.cierre.id).eq('status', 'completada')
-        const detalle = errSaldo?.message ?? (res as any)?.error
-        // El detalle técnico va a la mesa (respuesta), no al hilo del cliente.
-        await escribirMensaje(r.cierre.id, 'sistema', 'No se pudo acreditar el saldo todavía. El cierre sigue abierto y la mesa lo revisa.')
-        return json(500, { ok: false, error: 'no_acreditado', message: `No se pudo acreditar el saldo: ${detalle}. El cierre quedó como estaba.` })
-      }
-      if (errSaldo) {
-        const nota = `Acreditación INCIERTA (${new Date().toISOString()}): se pidió acreditar ${acreditar} ${destino} y la respuesta no llegó (${errSaldo.message}). Verificar el saldo del cliente antes de cargar nada a mano.`
-        await db.from('otc_closes').update({
-          payout: { ...(payoutAntes ?? {}), wallet: destino, canalPor: caller.nombre ?? null, acreditacion: 'incierta', ...(venta ? { venta } : {}) },
-          notas_internas: [r.cierre.notas_internas, nota].filter(Boolean).join('\n'),
-          updated_at: ahora(),
-        }).eq('id', r.cierre.id)
-        console.error('[otc-mesa] acreditación incierta', r.cierre.id, errSaldo.message)
-        await avisarMesa(`Revisar acreditación de ${r.cierre.ref}`, 'La respuesta del saldo no llegó. Verifica si el cliente recibió la plata antes de cargar nada a mano.', `otc-${r.cierre.ref}`)
-        return json(502, {
-          ok: false, error: 'acreditacion_incierta',
-          message: 'No llegó la confirmación del saldo. El cierre quedó completado para que NO se acredite dos veces: revisa el saldo del cliente; si no se acreditó, cárgalo a mano.',
-        })
-      }
-
-      // La utilidad queda en el cierre: la mesa la ve en el detalle, la
-      // contabilidad la toma como registrada (liquidacion-lincoin.ts) y el
-      // cliente no la ve (paraCliente la quita). La plata ya está acreditada:
-      // si esto falla no se deshace nada; se le dice a la mesa para que no
-      // crea que quedó guardada.
-      let ventaGuardada = true
-      if (venta) {
-        const { error: eV } = await db.from('otc_closes').update({
-          payout: { ...(payoutAntes ?? {}), wallet: destino, canalPor: caller.nombre ?? null, venta },
-        }).eq('id', r.cierre.id)
-        if (eV) { ventaGuardada = false; console.error('[otc-mesa] utilidad sin guardar en el cierre', r.cierre.id, eV.message) }
-      }
-
-      // El movimiento. Si esto fallara, la plata ya esta bien y lo que falta es
-      // el registro — se dice en el hilo en vez de callarlo.
-      const tasa = Number(fila.rate_final ?? fila.rate_cotizada) || null
-      const sinRegistro = async (motivo: string) => {
-        await escribirMensaje(r.cierre.id, 'sistema', 'Saldo acreditado. El movimiento todavía no aparece en tu historial: la mesa ya fue avisada.')
-        console.error('[otc-mesa] movimiento sin registrar', r.cierre.id, motivo)
-        await avisarMesa(`Movimiento sin registrar en ${r.cierre.ref}`, 'El saldo se acreditó pero el movimiento no quedó en el historial del cliente.', `otc-${r.cierre.ref}`)
-      }
-      try {
-        // supabase-js no lanza: el error viene en la respuesta. Con solo el
-        // try/catch, un insert rechazado pasaba callado.
-        const { error: errMov } = await db.from('transactions').insert({
-          user_id: r.cierre.user_id, type: 'convert', amount: acreditar, currency: destino, status: 'Completado',
-          raw_data: {
-            title: `${r.cierre.from_currency} → ${r.cierre.to_currency} · Mesa OTC ${r.cierre.ref}`,
-            initials: 'FX',
-            fromCurrency: r.cierre.from_currency, fromAmount: Number(r.cierre.from_amount),
-            destAmount: acreditar, mouvRate: tasa,
-            source: 'OTC_MANUAL', otcRef: r.cierre.ref, otcCloseId: r.cierre.id,
-            // El cliente RECIBE: el movimiento va en positivo. Se dice
-            // explicito y no se deja deducir -- un signo al reves en un
-            // movimiento de dinero no es un detalle de estilo.
-            direccion: 'in',
-            completadaPor: caller.nombre ?? null,
-            // La utilidad de la mesa NO va aquí: el cliente lee sus propios
-            // movimientos con select('*'). Queda en el cierre (payout.venta),
-            // que solo lee el servidor, y de ahí la toma la contabilidad.
-          },
-        })
-        if (errMov) await sinRegistro(errMov.message)
-      } catch (e: any) {
-        await sinRegistro(String(e?.message ?? e))
-      }
-
-      await escribirMensaje(r.cierre.id, 'sistema',
-        `Cierre completado. Se acreditaron `
-        + `${acreditar.toLocaleString('es-CO', { maximumFractionDigits: r.cierre.to_currency === 'COP' ? 0 : 2 })} ${r.cierre.to_currency} en ${NOMBRE_BILLETERA[destino] ?? destino}.`)
-      return json(200, { ok: true, acreditado: acreditar, billetera: destino, venta, ventaGuardada })
     }
 
     // ── La tasa de venta de un cierre YA completado (23 nov) ──
@@ -1564,6 +1940,7 @@ Deno.serve(async (req) => {
         estado: await estadoMesa(),
         guardado: v ?? null,
         limites: { margenMax: MARGEN_MAX, ventanaMin: VENTANA_MIN, ventanaMax: VENTANA_MAX },
+        recaudo: await recaudoConfig(),
       })
     }
 
@@ -1598,6 +1975,32 @@ Deno.serve(async (req) => {
         })
       } catch { /* la auditoria no frena el guardado */ }
       return json(200, { ok: true, ...nuevo })
+    }
+
+    // ── Recaudo y Finity, a mano (solo mesa) ────────────
+    // Revisar la red ahora para un cierre (sin esperar la vuelta del minuto).
+    if (action === 'revisar_deposito') {
+      const r = await cargarCierre(String(payload.id ?? ''), caller)
+      if (!r.ok) return json(404, { ok: false, error: r.motivo })
+      const cfg = await recaudoConfig()
+      if (!cfg.wallet) return json(409, { ok: false, error: 'sin_recaudo', message: 'Configura la wallet de recaudo en Mesa OTC.' })
+      if (!origenTron(r.cierre)) return json(409, { ok: false, error: 'no_tron', message: 'Este cierre no viene de una wallet TRON verificada: se revisa a mano.' })
+      if (!cfg.pagoAutomatico) return json(409, { ok: false, error: 'pago_apagado', message: 'El pago automático está apagado en Mesa OTC.' })
+      const res = await vigilarDepositos(r.cierre.id)
+      return json(200, { ok: true, ...res })
+    }
+    // Confirmar la orden sin saldo de Finity de un cierre.
+    if (action === 'finity_confirmar') {
+      const r = await cargarCierre(String(payload.id ?? ''), caller)
+      if (!r.ok) return json(404, { ok: false, error: r.motivo })
+      return json(200, await confirmarFinity(r.cierre.id))
+    }
+    // Las órdenes sin saldo que Finity tiene abiertas.
+    if (action === 'finity_ordenes') {
+      const r = await llamarFinity('pending_listar', { page: 1, limit: 50 })
+      if (!r?.ok) return json(200, { ok: false, error: motivoFinity(r) })
+      const ordenes = Array.isArray(r.data?.orders) ? r.data.orders : []
+      return json(200, { ok: true, ordenes })
     }
 
     // ── Notas internas (solo mesa) ──────────────────────

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
     ArrowDown, Send, RefreshCw, ChevronLeft, MessageSquare,
-    CheckCircle2, Clock, XCircle, AlertTriangle, Wallet, ShieldCheck, Paperclip, Plus, ChevronDown, ChevronUp, X, ScanLine, Eye,
+    CheckCircle2, Clock, XCircle, AlertTriangle, Wallet, ShieldCheck, Paperclip, Plus, ChevronDown, ChevronUp, X, ScanLine, Eye, Copy, Check,
 } from 'lucide-react';
 import { FinityRateChart } from './FinityRateChart';
 import { llamarFuncion } from '../lib/edge';
@@ -979,6 +979,9 @@ const WalletOrigen: React.FC<{
 // ─── Detalle + hilo ─────────────────────────────────────
 const DetalleCierre: React.FC<{ id: string; userId: string; showToast?: (m: string) => void; onCompletado?: (c: any) => void; onVolver: () => void }> = ({ id, userId, showToast, onCompletado, onVolver }) => {
     const [cierre, setCierre]   = useState<any>(null);
+    // A dónde mandar los USDT (wallet de recaudo de la mesa, 11 dic).
+    const [recaudo, setRecaudo] = useState<{ wallet: string; red: string; automatico: boolean } | null>(null);
+    const [copiado, setCopiado] = useState(false);
     const [msgs, setMsgs]       = useState<any[]>([]);
     const [texto, setTexto]     = useState('');
     const [enviando, setEnviando] = useState(false);
@@ -996,7 +999,7 @@ const DetalleCierre: React.FC<{ id: string; userId: string; showToast?: (m: stri
 
     const cargar = useCallback(async () => {
         const r = await callOtcMesa('detalle', { user_id: userId, id });
-        if (r?.ok) { setCierre(r.cierre); setMsgs(r.mensajes ?? []); onCompletado?.(r.cierre); }
+        if (r?.ok) { setCierre(r.cierre); setMsgs(r.mensajes ?? []); setRecaudo(r.recaudo ?? null); onCompletado?.(r.cierre); }
         setCargando(false);
     }, [id, userId, onCompletado]);
 
@@ -1147,6 +1150,29 @@ const DetalleCierre: React.FC<{ id: string; userId: string; showToast?: (m: stri
                     )}
                 </div>
 
+                {/* ── A dónde mandar los USDT (11 dic) ── La wallet de recaudo
+                    de la mesa, con copiar: copiar a mano 34 caracteres es donde
+                    más se equivoca la gente. Solo si el cierre se verifica en
+                    la red (wallet de origen TRON). */}
+                {recaudo && (enPago || cierre.status === 'pagada') && (
+                    <div style={{ padding: '12px 18px', borderBottom: '1px solid rgba(255,255,255,0.07)' }}>
+                        <p style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '0.6px', color: '#878E88' }}>ENVÍA LOS USDT A</p>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                            <span style={{ flex: 1, minWidth: 0, fontFamily: 'ui-monospace, SFMono-Regular, monospace', fontSize: 13, color: '#F4F4F2', wordBreak: 'break-all', lineHeight: 1.45 }}>{recaudo.wallet}</span>
+                            <button
+                                onClick={() => { try { navigator.clipboard.writeText(recaudo.wallet); setCopiado(true); setTimeout(() => setCopiado(false), 1500); } catch { /* */ } }}
+                                aria-label="Copiar la wallet"
+                                style={{ flexShrink: 0, width: 36, height: 36, display: 'grid', placeItems: 'center', borderRadius: 9, border: '1px solid rgba(255,255,255,0.14)', background: 'rgba(255,255,255,0.05)', color: copiado ? '#4ADE80' : '#F4F4F2' }}>
+                                {copiado ? <Check size={15} /> : <Copy size={15} />}
+                            </button>
+                        </div>
+                        <p style={{ fontSize: 11.5, color: '#878E88', marginTop: 7, lineHeight: 1.5 }}>
+                            Red <b style={{ color: '#F4F4F2' }}>{recaudo.red}</b>, exactamente <b style={{ color: '#F4F4F2' }}>{nf(cierre.from_amount)} USDT</b> desde tu wallet verificada.{' '}
+                            {recaudo.automatico ? 'Apenas el envío se confirme en la red, el cierre se paga solo.' : 'La mesa confirma el envío en la red y libera el pago.'}
+                        </p>
+                    </div>
+                )}
+
                 {/* ── El hilo ── */}
                 <div style={{ maxHeight: 400, minHeight: 200, overflowY: 'auto', padding: '16px 16px 8px', display: 'flex', flexDirection: 'column', gap: 10 }}>
                     {msgs.map(m => <Burbuja key={m.id} m={m} onVer={setLupa} />)}
@@ -1165,7 +1191,9 @@ const DetalleCierre: React.FC<{ id: string; userId: string; showToast?: (m: stri
                     <div style={{ padding: '12px 16px', borderTop: '1px solid rgba(255,255,255,0.07)' }}>
                         {enPago && !tieneComprobante && (
                             <p style={{ fontSize: 11.5, color: '#878E88', marginBottom: 9, lineHeight: 1.5 }}>
-                                Envía el pago y adjunta el comprobante con el <b style={{ color: '#F4F4F2' }}>+</b> de abajo. Tiene que verse el monto. Si todavía no sabes a dónde enviar, pregúntale a la mesa por aquí.
+                                {recaudo
+                                    ? <>Envía los USDT a la wallet de arriba y adjunta la captura del envío con el <b style={{ color: '#F4F4F2' }}>+</b> de abajo.</>
+                                    : <>Envía el pago y adjunta el comprobante con el <b style={{ color: '#F4F4F2' }}>+</b> de abajo. Tiene que verse el monto. Si todavía no sabes a dónde enviar, pregúntale a la mesa por aquí.</>}
                             </p>
                         )}
                         {/* Apiladas en móvil, en línea en escritorio: en el ancho
