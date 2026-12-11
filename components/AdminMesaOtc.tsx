@@ -11,8 +11,11 @@ import { AdminOtcSection } from './AdminOtcSection';
 // Arriba, el RECAUDO: la wallet TRON a la que el cliente manda los USDT, si
 // se bloquea la tasa en Finity sin saldo (con cuántos dólares de menos para
 // las comisiones) y si el cierre se paga solo cuando el envío llega a la red.
-// Abajo, lo de siempre: rieles, tasas y comisiones por cliente
-// (AdminOtcSection).
+// Abajo, «Ajustes · Finity» (AdminOtcSection): la tasa, los puntos, el plazo
+// para pagar y la comisión de cada cliente. Desde el 11 dic va directo a
+// Finity, sin elegir riel: los cierres manuales se operan en Cierres OTC.
+// Este bloque va compacto (pedido del dueño): campos en una fila y el porqué
+// en una línea de ayuda.
 //
 // Guardar el recaudo pide el código de la app (admin-data otc_recaudo_set,
 // ACCIONES_CON_CODIGO): es cambiar a dónde va la plata. Solo el dueño.
@@ -28,13 +31,12 @@ const CANALES: { id: string; nombre: string }[] = [
 ];
 const esTron = (s: string) => /^T[1-9A-HJ-NP-Za-km-z]{33}$/.test(s.trim());
 
+// Casilla corta: el porqué largo va en el title (al pasar el mouse) y en la
+// línea de ayuda de abajo, no repetido en cada una.
 const Casilla: React.FC<{ on: boolean; onChange: (v: boolean) => void; titulo: string; detalle: string; deshabilitada?: boolean }> = ({ on, onChange, titulo, detalle, deshabilitada }) => (
-  <label className={`flex items-start gap-3 rounded-lg border border-slate-200 px-3 py-2.5 ${deshabilitada ? 'opacity-50' : 'cursor-pointer'}`}>
-    <input type="checkbox" className="mt-0.5 accent-emerald-500" checked={on} disabled={deshabilitada} onChange={e => onChange(e.target.checked)} />
-    <span className="min-w-0">
-      <span className="block text-sm font-bold text-slate-800">{titulo}</span>
-      <span className="block text-xs text-slate-500 leading-relaxed mt-0.5">{detalle}</span>
-    </span>
+  <label title={detalle} className={`inline-flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm font-bold text-slate-800 ${deshabilitada ? 'opacity-50' : 'cursor-pointer'}`}>
+    <input type="checkbox" className="accent-emerald-500" checked={on} disabled={deshabilitada} onChange={e => onChange(e.target.checked)} />
+    {titulo}
   </label>
 );
 
@@ -88,69 +90,65 @@ export const RecaudoMesa: React.FC<{ puedeEditar: boolean }> = ({ puedeEditar })
   const ejemplo = Number.isFinite(d) ? (50000 - d).toLocaleString('es-CO', { maximumFractionDigits: 2 }) : '—';
 
   return (
-    <div className="bg-white rounded-xl border border-slate-200 p-4 sm:p-5 space-y-4">
-      <div className="flex items-start justify-between gap-3 flex-wrap">
-        <div className="min-w-0">
-          <h3 className="text-base font-bold text-slate-800 flex items-center gap-2"><Wallet size={16} className="text-emerald-500" /> Recaudo y cierre automático</h3>
-          <p className="text-xs text-slate-500 mt-1 leading-relaxed max-w-2xl">
-            El cliente manda los USDT desde su wallet verificada a la wallet de recaudo y sube la captura. El cierre queda «verificando» y se paga
-            solo cuando el envío aparece confirmado en la red TRON, desde esa wallet, por lo acordado o más. Ethereum y BNB Chain se siguen completando a mano.
-          </p>
+    <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
+      <div className="flex items-center gap-2 flex-wrap">
+        <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2"><Wallet size={15} className="text-emerald-500" /> Recaudo y cierre automático</h3>
+        <span className={`text-[10px] font-bold tracking-wider rounded-full px-2 py-0.5 border ${guardado?.pagoAutomatico && guardado?.wallet ? 'text-emerald-600 border-emerald-300' : 'text-slate-500 border-slate-300'}`}>
+          {guardado?.pagoAutomatico && guardado?.wallet ? 'PAGO AUTOMÁTICO ENCENDIDO' : 'PAGO AUTOMÁTICO APAGADO'}
+        </span>
+        <div className="ml-auto flex items-center gap-2">
+          <button onClick={verOrdenes} className="text-xs font-bold text-slate-600 border border-slate-200 rounded-lg px-2.5 py-1.5">Órdenes en Finity</button>
+          <button onClick={leer} title="Actualizar" aria-label="Actualizar" className="text-slate-600 border border-slate-200 rounded-lg p-1.5"><RefreshCw size={13} className={cargando ? 'animate-spin' : ''} /></button>
         </div>
-        <button onClick={leer} className="text-xs font-bold text-slate-600 border border-slate-200 rounded-lg px-3 py-1.5 flex items-center gap-1.5"><RefreshCw size={12} /> Actualizar</button>
       </div>
 
-      <div>
-        <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Wallet de recaudo · TRON (TRC20)</label>
-        <div className="mt-1.5 flex gap-2">
-          <input value={wallet} disabled={!puedeEditar} onChange={e => setF({ ...f, wallet: e.target.value.trim() })}
-            placeholder="T…" spellCheck={false}
-            className={`flex-1 min-w-0 rounded-lg border px-3 py-2 text-sm font-mono ${walletMal ? 'border-red-400' : 'border-slate-200'}`} />
-          {wallet && esTron(wallet) && (
-            <button onClick={() => { try { navigator.clipboard.writeText(wallet); setCopiado(true); setTimeout(() => setCopiado(false), 1500); } catch { /* */ } }}
-              className="shrink-0 border border-slate-200 rounded-lg px-3 text-slate-600" aria-label="Copiar wallet">{copiado ? <Check size={14} /> : <Copy size={14} />}</button>
-          )}
-        </div>
-        {walletMal && <p className="text-xs text-red-600 mt-1">Tiene que ser una dirección TRON: empieza por T y tiene 34 caracteres.</p>}
-        <p className="text-xs text-slate-500 mt-1">Es la que ve el cliente en el cierre para mandar los USDT. Si es la de depósito de Finity, la conversión se confirma apenas llegan.</p>
-      </div>
-
-      <div className="grid gap-2 sm:grid-cols-2">
-        <Casilla on={f.cerrarSinSaldo} deshabilitada={!puedeEditar} onChange={v => setF({ ...f, cerrarSinSaldo: v })}
-          titulo="Cerrar en Finity sin saldo"
-          detalle={`Al fijar la tasa del cliente se bloquea la tasa en Finity con una orden sin saldo por lo que manda el cliente menos el descuento (cierre de 50.000 → orden de ${ejemplo}). Se confirma cuando Finity ve los USDT.`} />
-        <Casilla on={f.pagoAutomatico} deshabilitada={!puedeEditar || !wallet || walletMal} onChange={v => setF({ ...f, pagoAutomatico: v })}
-          titulo="Pagar el cierre cuando llegue el depósito"
-          detalle="Cada minuto se lee la red TRON. Con el envío confirmado desde la wallet verificada del cliente, por lo acordado o más, el cierre se completa solo. Menos de lo acordado, otra wallet o un envío fuera de plazo quedan para la mesa." />
-      </div>
-
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div>
-          <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Descuento para comisiones (USD)</label>
+      <div className="grid gap-2 grid-cols-[110px_minmax(0,1fr)] sm:grid-cols-[minmax(0,1fr)_120px_220px]">
+        <label className="min-w-0 col-span-2 sm:col-span-1">
+          <span className="block text-[10.5px] font-bold uppercase tracking-wider text-slate-500 mb-1">Wallet de recaudo · TRON</span>
+          <span className="flex gap-1.5">
+            <input value={wallet} disabled={!puedeEditar} onChange={e => setF({ ...f, wallet: e.target.value.trim() })}
+              placeholder="T…" spellCheck={false}
+              className={`flex-1 min-w-0 rounded-lg border px-2.5 py-1.5 text-sm font-mono ${walletMal ? 'border-red-400' : 'border-slate-200'}`} />
+            {wallet && esTron(wallet) && (
+              <button type="button" onClick={() => { try { navigator.clipboard.writeText(wallet); setCopiado(true); setTimeout(() => setCopiado(false), 1500); } catch { /* */ } }}
+                className="shrink-0 border border-slate-200 rounded-lg px-2.5 text-slate-600" aria-label="Copiar wallet">{copiado ? <Check size={13} /> : <Copy size={13} />}</button>
+            )}
+          </span>
+        </label>
+        <label>
+          <span className="block text-[10.5px] font-bold uppercase tracking-wider text-slate-500 mb-1">Descuento USD</span>
           <input value={descuento} disabled={!puedeEditar} onChange={e => setDescuento(e.target.value)} inputMode="decimal"
-            className={`mt-1.5 w-full rounded-lg border px-3 py-2 text-sm ${descuentoMal ? 'border-red-400' : 'border-slate-200'}`} />
-          <p className="text-xs text-slate-500 mt-1">La orden en Finity sale por el monto del cierre menos esto.</p>
-        </div>
-        <div>
-          <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Canal donde se acredita el pago automático</label>
+            className={`w-full rounded-lg border px-2.5 py-1.5 text-sm ${descuentoMal ? 'border-red-400' : 'border-slate-200'}`} />
+        </label>
+        <label>
+          <span className="block text-[10.5px] font-bold uppercase tracking-wider text-slate-500 mb-1">Se acredita en</span>
           <select value={f.canalPago} disabled={!puedeEditar} onChange={e => setF({ ...f, canalPago: e.target.value })}
-            className="mt-1.5 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
+            className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm">
             {CANALES.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
           </select>
-          <p className="text-xs text-slate-500 mt-1">Donde queda el COP del cliente al pagarse solo.</p>
-        </div>
+        </label>
       </div>
+      {walletMal && <p className="text-xs text-red-600">La wallet tiene que ser TRON: empieza por T y tiene 34 caracteres.</p>}
 
-      <div className="flex items-center gap-3 flex-wrap">
+      <div className="flex items-center gap-2 flex-wrap">
+        <Casilla on={f.cerrarSinSaldo} deshabilitada={!puedeEditar} onChange={v => setF({ ...f, cerrarSinSaldo: v })}
+          titulo="Cerrar en Finity sin saldo"
+          detalle={`Al fijar la tasa del cliente se bloquea la de Finity con una orden sin saldo por el monto menos el descuento (50.000 → ${ejemplo}).`} />
+        <Casilla on={f.pagoAutomatico} deshabilitada={!puedeEditar || !wallet || walletMal} onChange={v => setF({ ...f, pagoAutomatico: v })}
+          titulo="Pagar al llegar el depósito"
+          detalle="Cada minuto se lee la red TRON: con el envío confirmado desde la wallet verificada del cliente, por lo acordado o más, el cierre se completa solo." />
         {puedeEditar ? (
           <button onClick={guardar} disabled={!cambio || guardando || walletMal || descuentoMal}
-            className="bg-emerald-500 text-[#0C0E0D] font-bold text-sm rounded-lg px-4 py-2 disabled:opacity-40 flex items-center gap-1.5">
-            <ShieldCheck size={14} /> {guardando ? 'Guardando…' : 'Guardar (pide código)'}
+            className="ml-auto bg-emerald-500 text-[#0C0E0D] font-bold text-sm rounded-lg px-3.5 py-2 disabled:opacity-40 flex items-center gap-1.5">
+            <ShieldCheck size={14} /> {guardando ? 'Guardando…' : 'Guardar'}
           </button>
-        ) : <p className="text-xs text-slate-500">Solo el dueño cambia el recaudo.</p>}
-        {msg && <span className={`text-xs font-semibold ${msg.ok ? 'text-emerald-600' : 'text-red-600'}`}>{msg.t}</span>}
-        <button onClick={verOrdenes} className="ml-auto text-xs font-bold text-slate-600 border border-slate-200 rounded-lg px-3 py-1.5">Órdenes sin saldo en Finity</button>
+        ) : <span className="ml-auto text-xs text-slate-500">Solo el dueño cambia el recaudo.</span>}
       </div>
+      {msg && <p className={`text-xs font-semibold ${msg.ok ? 'text-emerald-600' : 'text-red-600'}`}>{msg.t}</p>}
+      <p className="text-[11px] text-slate-500 leading-relaxed">
+        Orden en Finity: monto del cierre − descuento ({`50.000 → ${ejemplo}`}). Se paga solo el envío confirmado en TRON desde la wallet verificada, por lo acordado o más;
+        menos, otra wallet, fuera de plazo, Ethereum o BNB quedan para la mesa. Guardar pide el código de la app.
+      </p>
 
       {ordenesMsg && <p className="text-xs text-red-600">{ordenesMsg}</p>}
       {ordenes && (
