@@ -22,6 +22,7 @@
 // ─────────────────────────────────────────────
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { mergeRaw } from '../_shared/raw-data.ts'
+import { elegirFichaNit } from '../_shared/ficha-nit.ts'
 import { codigoBancoCo } from '../_shared/cuenta-finity.ts'
 import { traeSecretoDeLaBase, cabecerasInternas } from '../_shared/webhook-auth.ts'
 import { reclamarCandado, soltarCandado } from '../_shared/candado.ts'
@@ -5397,11 +5398,10 @@ Deno.serve(async (req: Request) => {
             // Sarblock) manda la vigente y, si las dos lo están, la más
             // reciente — la misma regla que la pantalla. Antes mandaba la del
             // número exacto, y una ficha vieja o archivada tapaba a la nueva.
+            // Si la base es de Sarblock manda la base, salvo un bloqueo
+            // terminado con DV (_shared/ficha-nit.ts, 11 dic).
             const fA = fichasAml[docDest], fB = fichasAml[normDoc(docDest)]
-            const vigF = (x: any) => !!x && x.estado !== 'archivado'
-            const f = vigF(fA) && vigF(fB)
-              ? ((Date.parse(String(fB.at ?? '')) || 0) > (Date.parse(String(fA.at ?? '')) || 0) ? fB : fA)
-              : vigF(fA) ? fA : vigF(fB) ? fB : (fA ?? fB)
+            const f = elegirFichaNit(fA, fB)
             if (f?.nombreReal) nombresTitular.push(String(f.nombreReal))
 
             // ── LAS FICHAS DE TUSDATOS YA NO HABILITAN ENVÍOS (23 nov) ─────

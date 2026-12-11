@@ -533,6 +533,13 @@ export const ContactsSection: React.FC<{
         const a = amlBenef[doc];
         const b = esNitEmpresa(doc) ? amlBenef[nitSinDv(doc)] : undefined;
         const vig = (f: any) => !!f && String(f.estado ?? '') !== 'archivado';
+        // Si la base (9 dígitos) es de Sarblock, manda la base, salvo que la
+        // del DV sea un bloqueo terminado. Antes mandaba la más reciente y una
+        // ficha con DV en error tapaba la de Sarblock (11 dic). Misma regla
+        // que el servidor: supabase/functions/_shared/ficha-nit.ts.
+        const bloquea = (f: any) => String(f?.estado ?? '') === 'finalizado'
+            && (String(f?.categoria ?? '') === 'alto' || f?.operable === false || f?.nombreCoincide === false || f?.documentoVigente === false);
+        if (a !== b && vig(a) && vig(b) && b.proveedor === 'sarblock' && !bloquea(a)) return b;
         if (vig(a) && vig(b)) return (Date.parse(String(b.at ?? '')) || 0) > (Date.parse(String(a.at ?? '')) || 0) ? b : a;
         return vig(a) ? a : vig(b) ? b : (a ?? b);
     };

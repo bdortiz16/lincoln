@@ -44,7 +44,8 @@ import { mergeRaw, setRawPath } from '../_shared/raw-data.ts'
 import { municipioPorNombre, municipioPorCodigo } from '../_shared/municipios.ts'
 import { requireMfaSession, igualSeguro } from '../_shared/admin-auth.ts'
 import { traeSecretoDeLaBase } from '../_shared/webhook-auth.ts'
-import { esNitEmpresa } from '../_shared/cupos.ts'
+import { esNitEmpresa, normDoc as normDocNit } from '../_shared/cupos.ts'
+import { sobraConDv } from '../_shared/ficha-nit.ts'
 import { leerPorPaginas } from '../_shared/paginas.ts'
 import { equipoPermite } from '../_shared/equipo.ts'
 
@@ -2196,6 +2197,10 @@ Deno.serve(async (req: Request) => {
         ]
         for (const [doc, f] of todos) {
           if (!f || typeof f !== 'object') continue
+          // La ficha de un NIT con DV que sobra (ya está la de Sarblock por
+          // la base) no es otro caso: la misma empresa salía dos veces
+          // (_shared/ficha-nit.ts, 11 dic).
+          { const base = normDocNit(doc); if (base !== doc && sobraConDv(f, benefs[base])) continue }
           const cat = String(f.categoria ?? '')
           const est = String(f.estado ?? '')
           // Qué merece la atención de un humano.
