@@ -108,6 +108,31 @@ const docCompleto = (d?: string | null) => String(d ?? '').trim() || '—';
 // tiene veredicto, pero las demás fuentes sí contestaron: cumplimiento
 // necesita saber en qué va para decidir si la verifica a mano (pedido del
 // 10 dic). Es parcial y se dice así; no reemplaza la alerta.
+// La línea de riesgo de cada caso, siempre visible: antes, un caso sin
+// alerta o con la consulta en curso abría la tarjeta en blanco y no se sabía
+// en qué riesgo iba (11 dic). Sale de la categoría de Lincoin y, si la hay,
+// de la decisión de Sarblock (nivel, acción y si pide bloquear), que es con
+// la que Sarblock indica decidir aunque falte una fuente.
+const NIVEL_SB: Record<string, string> = { LOW: 'bajo', MEDIUM: 'medio', HIGH: 'alto', CRITICAL: 'crítico', NONE: 'sin riesgo' };
+const ACCION_SB: Record<string, string> = { MONITOR: 'monitorear (no bloquea)', HOLD_FOR_REVIEW: 'retener para revisión', BLOCK: 'bloquear', ALLOW: 'permitir', APPROVE: 'permitir', CLEAR: 'permitir' };
+const NIVEL_LC: Record<string, string> = { alto: 'Alto', medio: 'Medio', bajo: 'Bajo', ninguno: 'Sin hallazgos', sin_validar: 'Sin validar (identidad)' };
+const lineaRiesgo = (c: any): string | null => {
+  const s = c.sarblockResumen;
+  const enCurso = c.estado === 'procesando' || c.alerta === 'en_curso';
+  const cat = NIVEL_LC[String(c.categoria ?? '')];
+  const partes: string[] = [];
+  if (cat) partes.push(`${enCurso ? 'Posible riesgo' : 'Riesgo'}: ${cat}`);
+  if (s && (s.riskLevel || s.action || s.shouldBlock != null)) {
+    const sb: string[] = [];
+    if (s.riskLevel) sb.push(`nivel ${NIVEL_SB[String(s.riskLevel).toUpperCase()] ?? String(s.riskLevel).toLowerCase()}`);
+    if (s.action) sb.push(`acción ${ACCION_SB[String(s.action).toUpperCase()] ?? s.action}`);
+    if (s.shouldBlock != null) sb.push(s.shouldBlock ? 'pide bloquear' : 'no pide bloquear');
+    partes.push(`Sarblock: ${sb.join(' · ')}`);
+  }
+  if (!partes.length) return enCurso ? 'La consulta sigue en curso: todavía no hay riesgo que mostrar.' : null;
+  return partes.join(' — ');
+};
+
 const riesgoParcial = (c: any): string => {
   const al = Number(c.altos) || 0, me = Number(c.medios) || 0, ba = Number(c.bajos) || 0;
   const nivel = al > 0 ? 'Alto' : me > 0 ? 'Medio' : 'Bajo';
@@ -491,7 +516,10 @@ export const AdminCompliance: React.FC = () => {
             </p>
           )}
           {visibles.map((c, i) => {
-            const a = ALERTA[c.alerta] ?? { texto: String(c.alerta ?? '').toUpperCase(), explica: '' };
+            // Sin alerta (en orden) la insignia salía vacía: se dice el riesgo.
+            const a = ALERTA[c.alerta] ?? (c.alerta
+              ? { texto: String(c.alerta).toUpperCase(), explica: '' }
+              : { texto: c.estado === 'procesando' ? 'EN CURSO' : c.categoria === 'bajo' || c.categoria === 'ninguno' ? 'RIESGO BAJO' : c.categoria === 'medio' ? 'RIESGO MEDIO' : 'EN ORDEN', explica: '' });
             const id = `${c.userId}:${c.documento}`;
             const ab = abierto === id;
             return (
@@ -551,8 +579,11 @@ export const AdminCompliance: React.FC = () => {
                             ? `El documento no está vigente${c.estadoDocumento ? `: ${c.estadoDocumento}` : ''}.`
                             : c.alerta === 'consulta_fallida' || c.alerta === 'en_curso'
                               ? 'La consulta no ha terminado — sigue en reintento automático. No se aprueba con datos parciales.'
-                              : a.explica}
+                              : a.explica || (c.estado === 'finalizado' ? 'Consulta terminada sin alertas.' : c.estado ? `Estado de la consulta: ${c.estado}.` : '')}
                       </p>
+                      {lineaRiesgo(c) && (
+                        <p style={{ fontSize: 12, color: C.text, fontWeight: 600, margin: '8px 0 0', lineHeight: 1.5 }}>{lineaRiesgo(c)}</p>
+                      )}
                       {c.alerta === 'fuente_pendiente' ? (
                         <p style={{ fontSize: 11.5, color: C.text, fontWeight: 600, margin: '8px 0 0' }}>{riesgoParcial(c)}</p>
                       ) : (c.altos || c.medios || c.bajos) ? (

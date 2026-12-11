@@ -2248,6 +2248,15 @@ Deno.serve(async (req: Request) => {
             bloqueo: f.bloqueo ?? null,
             altos: f.altos ?? 0, medios: f.medios ?? 0, bajos: f.bajos ?? 0,
             hallazgos: Array.isArray(f.hallazgos) ? f.hallazgos : [],
+            // La decisión de Sarblock tal cual (nivel, acción, si pide
+            // bloquear): con una fuente caída la consulta queda PARTIAL, pero
+            // Sarblock indica decidir por esto (respuesta del 11 dic).
+            sarblockResumen: f.sarblock?.summary ? {
+              riskLevel: f.sarblock.summary.riskLevel ?? null,
+              action: f.sarblock.summary.action ?? null,
+              shouldBlock: typeof f.sarblock.summary.shouldBlock === 'boolean' ? f.sarblock.summary.shouldBlock : null,
+              resultado: f.sarblock.aggregateOutcome ?? null,
+            } : null,
             reportId: f.reportId ?? null, enviadoAKumplo: !!f.enviadoAKumplo,
             at: f.at ?? null, alerta,
             decisionManual: f.decisionManual ?? null,
