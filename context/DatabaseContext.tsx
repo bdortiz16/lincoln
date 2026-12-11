@@ -5,7 +5,7 @@ import { generateTOTPSecret, getTOTPQRCode, verifyTOTP } from '../lib/totp';
 import { firmarConPasskey, explicarErrorPasskey } from '../lib/webauthn';
 import { llamarFuncion } from '../lib/edge';
 import { conCodigo2fa, conCodigoCorreo } from '../lib/codigo2fa';
-import { rutaDelPanel } from '../lib/rutaPanel';
+import { rutaDelPanel, esPanelEmpresas } from '../lib/rutaPanel';
 import { VERSION_LEGAL } from '../lib/datosLegales';
 
 // --- TYPES ---
@@ -211,8 +211,8 @@ const SUPABASE_ANON_FOR_FN = (import.meta.env.VITE_SUPABASE_ANON_KEY as string) 
 // códigos, cada uno contó como fallo del admin y a los dos se bloqueó el
 // panel (la cuenta del cliente, intacta). La app de clientes nunca pide el
 // código de una cuenta del panel: esa vive en /admin-empresas.
-const EN_PANEL = typeof window !== 'undefined'
-  && /^\/(admin-empresas|admin|colaboradores)\/?$/.test(window.location.pathname);
+// En admin.lincoin.me (11 dic) toda la página es panel.
+const EN_PANEL = typeof window !== 'undefined' && esPanelEmpresas();
 
 // A quién pertenece un token de sesión (el `sub` del JWT). Solo para no
 // mandar el código de una cuenta con la sesión de OTRA; el servidor igual lo
