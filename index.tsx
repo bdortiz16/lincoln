@@ -7,6 +7,7 @@ import { SystemConfigProvider } from './context/SystemConfigContext';
 import { DatabaseProvider } from './context/DatabaseContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { lazyNamed } from './lib/lazyRetry';
+import { panelDeLaDireccion } from './lib/rutaPanel';
 import { registrarSW } from './components/pushLincoin';
 import { AvisoVersionNueva } from './components/AvisoVersionNueva';
 
@@ -20,25 +21,20 @@ const AdminEmpresasApp = lazyNamed(() => import('./components/AdminEmpresasApp')
 
 // Hidden admin URL: /admin-personas — runs in TOTAL isolation,
 // no Empresas providers, no Empresas auth.
-const isPersonasAdminRoute =
-  typeof window !== 'undefined' &&
-  window.location.pathname.startsWith('/admin-personas');
+// En admin.lincoin.me la dirección decide igual (lib/rutaPanel.ts).
+const panelActual = typeof window !== 'undefined' ? panelDeLaDireccion() : null;
+const isPersonasAdminRoute = panelActual === 'personas';
 
 // /admin-empresas (y /admin): panel admin de la app con SU PROPIO login,
 // aislado del routing de la app de clientes (evita los bugs de ingreso
 // por redirecciones de rol/splash). OJO: chequear DESPUÉS de personas —
 // '/admin-personas' también empieza por '/admin'.
-const isEmpresasAdminRoute =
-  typeof window !== 'undefined' &&
-  !isPersonasAdminRoute &&
-  (window.location.pathname === '/admin-empresas' || window.location.pathname === '/admin');
+const isEmpresasAdminRoute = panelActual === 'empresas';
 
 // /colaboradores: el mismo panel aislado, con la entrada del equipo interno
 // (correo que asignó el dueño + 2FA obligatorio). Las secciones las decide el
 // servidor según las funciones de cada colaborador.
-const isColaboradoresRoute =
-  typeof window !== 'undefined' &&
-  /^\/colaboradores\/?$/.test(window.location.pathname);
+const isColaboradoresRoute = panelActual === 'colaboradores';
 
 // /desbloquear: la página del enlace del correo de bloqueo. Va sola, sin
 // providers ni sesión: quien está bloqueado justamente no puede entrar.

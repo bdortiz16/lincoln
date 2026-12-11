@@ -1895,6 +1895,12 @@ async function avisarIngreso(req: Request, userId: string, forzar = false): Prom
 // contraseña (DatabaseContext corta esa sesión antes del panel), y después
 // entra con correo, contraseña y 2FA como cualquiera del equipo.
 const ORIGEN_APP = (Deno.env.get('APP_ORIGIN') ?? 'https://lincoin.me').replace(/\/$/, '')
+// El panel en su subdominio (admin.lincoin.me, 11 dic). Mientras el secreto
+// PANEL_ORIGIN no esté puesto, la invitación sigue llevando a
+// lincoin.me/colaboradores: así no se manda a nadie a un dominio que todavía
+// no responde. Al ponerlo, lleva a <PANEL_ORIGIN>/colaborador.
+const ORIGEN_PANEL = (Deno.env.get('PANEL_ORIGIN') ?? '').trim().replace(/\/$/, '')
+const PUERTA_COLABORADORES = ORIGEN_PANEL ? `${ORIGEN_PANEL}/colaborador` : `${ORIGEN_APP}/colaboradores`
 
 // Claves de app_config.settings que escribe SOLO el servidor, cada una con su
 // acción: rieles de Coinsenda (coinsenda_cuenta_set) y saldos de las cuentas
@@ -1911,13 +1917,13 @@ async function enviarInvitacionColaborador(
   req: Request, email: string, nombre: string | null, funciones: string[], conEnlace: boolean,
 ): Promise<{ ok: boolean; motivo: string }> {
   if (!RESEND_KEY) return { ok: false, motivo: 'falta la llave de envío de correo (RESEND_API_KEY)' }
-  let enlace = `${ORIGEN_APP}/colaboradores`
+  let enlace = PUERTA_COLABORADORES
   if (conEnlace) {
     // Enlace de un solo uso para CREAR la contraseña. Vence según la
     // configuración de Auth (por defecto, 1 hora): por eso el panel tiene
     // "Reenviar invitación".
     const { data, error } = await db.auth.admin.generateLink({
-      type: 'recovery', email, options: { redirectTo: `${ORIGEN_APP}/colaboradores` },
+      type: 'recovery', email, options: { redirectTo: PUERTA_COLABORADORES },
     })
     const link = (data as any)?.properties?.action_link
     const hashed = (data as any)?.properties?.hashed_token
@@ -1929,7 +1935,7 @@ async function enviarInvitacionColaborador(
     // token solo se usa cuando ella toca "Crear mi contraseña" (regla del
     // proyecto: un enlace de correo no actúa al abrirse).
     enlace = hashed
-      ? `${ORIGEN_APP}/colaboradores?invitacion=${encodeURIComponent(String(hashed))}`
+      ? `${PUERTA_COLABORADORES}?invitacion=${encodeURIComponent(String(hashed))}`
       : String(link)
   }
   const lista = funciones.map(f => `<li style="margin:2px 0">${escHtml(NOMBRE_FUNCION[f] ?? f)}</li>`).join('')

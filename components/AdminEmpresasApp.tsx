@@ -6,6 +6,7 @@ import { ExchangeRateProvider } from '../context/ExchangeRateContext';
 import { ToastProvider } from './AdminPersonas/lib/toast';
 import { setRatesDbClient } from './AdminPersonas/sections/RatesPanel';
 import { supabase, enlaceClave, marcarEnlaceClave, olvidarEnlaceClave } from '../lib/supabaseClient';
+import { panelDeLaDireccion, esPanelEmpresas, rutaColaboradores } from '../lib/rutaPanel';
 import { AdminDashboard } from './AdminDashboard';
 import { AdminIdleGuard } from './AdminIdleGuard';
 import { Logo } from './Logo';
@@ -20,7 +21,7 @@ import { PromptCodigo2fa } from './PromptCodigo2fa';
 // Se lee en cada render y no una vez al cargar: si un colaborador entra por
 // /admin-empresas, PuertaDePais cambia la dirección a la suya y, al salir, el
 // ingreso tiene que mostrarle "Colaboradores", no "Admin Empresas".
-const esColaboradoresAhora = () => typeof window !== 'undefined' && /^\/colaboradores\/?$/.test(window.location.pathname);
+const esColaboradoresAhora = () => typeof window !== 'undefined' && panelDeLaDireccion() === 'colaboradores';
 
 // El token de la invitación (lincoin.me/colaboradores?invitacion=…). No se usa
 // al abrir la página —los filtros de correo abren los enlaces solos y lo
@@ -72,7 +73,7 @@ const PuertaDePais: React.FC<{ onSalir: () => Promise<void> }> = ({ onSalir }) =
     // /colaboradores. Sin recargar: la sesión y el 2FA de este ingreso siguen.
     useEffect(() => {
         if (acceso?.rol !== 'colaborador' || esColaboradoresAhora()) return;
-        try { window.history.replaceState(window.history.state, '', '/colaboradores'); } catch { /* solo la dirección */ }
+        try { window.history.replaceState(window.history.state, '', rutaColaboradores()); } catch { /* solo la dirección */ }
     }, [acceso?.rol]);
 
     // Si la elección guardada ya no está entre los países permitidos, se
@@ -157,8 +158,7 @@ const PuertaDePais: React.FC<{ onSalir: () => Promise<void> }> = ({ onSalir }) =
 // Guard por ruta: este módulo vive en el mismo bundle que /admin-personas
 // y el override solo debe aplicar cuando la página ES admin-empresas (o
 // /colaboradores, que es el mismo panel).
-if (typeof window !== 'undefined' &&
-    /^\/(admin-empresas|admin|colaboradores)\/?$/.test(window.location.pathname)) {
+if (typeof window !== 'undefined' && esPanelEmpresas()) {
     setRatesDbClient(supabase);
 }
 
@@ -272,7 +272,7 @@ const AdminEmpresasInner: React.FC = () => {
             // Con la sesión ya abierta, se recarga sin el token: la marca hace
             // que la pantalla abra "crear contraseña", como el enlace viejo.
             marcarEnlaceClave();
-            window.location.replace('/colaboradores');
+            window.location.replace(rutaColaboradores());
         };
         return (
             <div className="min-h-screen flex items-center justify-center p-4" style={{ backgroundColor: '#0C0E0D' }}>
@@ -286,7 +286,7 @@ const AdminEmpresasInner: React.FC = () => {
                         {invEstado === 'error' ? (
                             <>
                                 <p className="text-sm text-slate-600 mb-4 leading-relaxed">El enlace para crear tu contraseña ya se usó o venció. Pide que te reenvíen la invitación.</p>
-                                <a href="/colaboradores" className="block w-full py-3 rounded-xl text-center bg-[#0C0E0D] font-bold text-sm" style={{ color: '#FFFFFF' }}>Ir al ingreso</a>
+                                <a href={rutaColaboradores()} className="block w-full py-3 rounded-xl text-center bg-[#0C0E0D] font-bold text-sm" style={{ color: '#FFFFFF' }}>Ir al ingreso</a>
                             </>
                         ) : (
                             <>
