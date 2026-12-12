@@ -1465,42 +1465,148 @@ const ResultadoSonda: React.FC<{ r: any; onCerrar: () => void; onReembolsar?: ()
   );
 };
 
-const Movimientos: React.FC<any> = ({ movs, onSondear, sondeando }) => (
-  <Tarjeta style={{ marginTop: 18, padding: 0 }}>
-    {movs.length === 0 ? (
-      <p style={{ fontSize: 12.5, color: C.sub, padding: 22, margin: 0, textAlign: 'center' }}>Esta cuenta todavía no tiene movimientos.</p>
-    ) : movs.slice(0, 60).map((t: any, i: number) => {
-      const entra = entraAlSaldo(t);
-      const estado = String(t.status ?? '');
-      const tono = ['Completado', 'Liquidado', 'Aprobado'].includes(estado) ? 'ok'
-        : ['Fallido', 'Rechazado'].includes(estado) ? 'mal' : estado === 'Pendiente' ? 'curso' : 'neutro';
-      return (
-        <div key={t.id ?? i} style={{ display: 'flex', alignItems: 'center', gap: 11, padding: '12px 16px', borderTop: i === 0 ? 'none' : `1px solid ${C.b1}` }}>
-          <div style={{ width: 28, height: 28, borderRadius: 8, flexShrink: 0, display: 'grid', placeItems: 'center', background: entra ? 'rgba(74,222,128,0.1)' : 'rgba(255,255,255,0.05)', color: entra ? C.green : C.sub }}>
-            <Ico d={entra ? I.abajo : String(t.type) === 'conversion' ? I.cambio : I.arriba} size={14} />
-          </div>
-          <div style={{ minWidth: 0, flex: 1 }}>
-            <p style={{ fontSize: 13, fontWeight: 600, margin: 0 }}>{t.concept ?? t.description ?? TIPOS[String(t.type)] ?? t.type ?? 'Movimiento'}</p>
-            <p style={{ fontSize: 11.5, color: C.sub, margin: 0, fontFamily: MONO }}>{fechaHora(t.createdAt ?? t.date)}{t.reference ? ` · ${t.reference}` : ''}</p>
-          </div>
-          <p style={{ fontSize: 13, fontWeight: 700, margin: 0, whiteSpace: 'nowrap' }}>
-            {entra ? '+' : '−'}{money(Math.abs(Number(t.amount) || 0), String(t.currency ?? '').startsWith('COP') ? 0 : 2)} <span style={{ color: C.sub, fontWeight: 500, fontSize: 11 }}>{String(t.currency ?? '').split('_')[0]}</span>
+// ── Tab: Movimientos ──────────────────────────────────────────────────
+// 12 dic, pedido del dueño: "ver a quién transfirió, filtros y páginas,
+// porque no me muestra todo". Antes se dibujaban solo los primeros 60 de un
+// historial de más de mil, sin decir a quién iba cada envío. Ahora: el
+// beneficiario (nombre, documento, banco o llave y cuenta) en cada salida,
+// filtros por tipo, estado y periodo, una búsqueda, y páginas de 50 sobre
+// TODO lo que trajo el historial.
+const POR_PAGINA_MOVS = 50;
+const claseMov = (t: any): 'entradas' | 'salidas' | 'conversiones' | 'otros' => {
+  const ty = String(t?.type ?? '');
+  if (ty === 'convert' || ty === 'conversion') return 'conversiones';
+  if (entraAlSaldo(t)) return 'entradas';
+  if (ty in TIPOS_ENVIO || direccionDe(t) === 'Salida') return 'salidas';
+  return 'otros';
+};
+const tonoMov = (t: any): 'ok' | 'mal' | 'curso' | 'neutro' => {
+  const e = String(t?.status ?? '');
+  return ['Completado', 'Liquidado', 'Aprobado'].includes(e) ? 'ok'
+    : ['Fallido', 'Rechazado'].includes(e) ? 'mal'
+    : ['Pendiente', 'Procesando', 'En proceso'].includes(e) ? 'curso' : 'neutro';
+};
+export const Movimientos: React.FC<any> = ({ movs, onSondear, sondeando }) => {
+  const [tipo, setTipo] = useState<'todos' | 'entradas' | 'salidas' | 'conversiones' | 'otros'>('todos');
+  const [estado, setEstado] = useState<'todos' | 'ok' | 'curso' | 'mal'>('todos');
+  const [periodo, setPeriodo] = useState<string>('todo');
+  const [q, setQ] = useState('');
+  const [pagina, setPagina] = useState(0);
+  const lista = useMemo(() => {
+    const n = q.trim().toLowerCase();
+    const digitos = n.replace(/[^\d]/g, '');
+    return (movs ?? []).filter((t: any) => {
+      if (tipo !== 'todos' && claseMov(t) !== tipo) return false;
+      if (estado !== 'todos' && tonoMov(t) !== estado) return false;
+      if (!enPeriodo(t.createdAt ?? t.created_at ?? t.date, periodo)) return false;
+      if (!n) return true;
+      const d = destinoEnvio(t);
+      const textos = [d.nombre, d.doc, d.cuenta, d.banco, t.reference, t.providerRef, t.concept, t.description, TIPOS[String(t.type)]];
+      if (textos.some(x => String(x ?? '').toLowerCase().includes(n))) return true;
+      // Por monto: "9372000" o "9.372.000" encuentran el envío de 9.372.000.
+      return digitos.length >= 3 && String(Math.round(Math.abs(Number(t.amount) || 0))).includes(digitos);
+    }).sort((a: any, b: any) => new Date(b.createdAt ?? b.created_at ?? b.date ?? 0).getTime() - new Date(a.createdAt ?? a.created_at ?? a.date ?? 0).getTime());
+  }, [movs, tipo, estado, periodo, q]);
+  useEffect(() => { setPagina(0); }, [tipo, estado, periodo, q]);
+  const paginas = Math.max(1, Math.ceil(lista.length / POR_PAGINA_MOVS));
+  const pag = Math.min(pagina, paginas - 1);
+  const desde = pag * POR_PAGINA_MOVS;
+  const visibles = lista.slice(desde, desde + POR_PAGINA_MOVS);
+  const chip = (activo: boolean): React.CSSProperties => ({
+    border: `1px solid ${activo ? 'rgba(74,222,128,0.35)' : C.b2}`, background: activo ? 'rgba(74,222,128,0.07)' : 'transparent',
+    color: activo ? C.text : C.sub, borderRadius: 999, padding: '6px 12px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer', fontFamily: FONT, whiteSpace: 'nowrap',
+  });
+  const btnPag = (activo: boolean): React.CSSProperties => ({
+    background: 'transparent', border: `1px solid ${C.b2}`, color: activo ? C.text : C.dim, borderRadius: 8,
+    padding: '6px 11px', fontSize: 12, fontWeight: 700, cursor: activo ? 'pointer' : 'default', fontFamily: FONT,
+  });
+  const Paginador = () => paginas <= 1 ? null : (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+      <span style={{ fontSize: 12, color: C.sub, fontFamily: FONT }}>
+        {desde + 1}–{Math.min(desde + POR_PAGINA_MOVS, lista.length)} de {lista.length.toLocaleString('es-CO')}
+      </span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <button onClick={() => setPagina(0)} disabled={pag === 0} style={btnPag(pag > 0)} aria-label="Primera página">«</button>
+        <button onClick={() => setPagina(pag - 1)} disabled={pag === 0} style={btnPag(pag > 0)}>Anterior</button>
+        <span style={{ fontSize: 12, color: C.text, fontFamily: FONT, padding: '0 4px', whiteSpace: 'nowrap' }}>Página {pag + 1} de {paginas}</span>
+        <button onClick={() => setPagina(pag + 1)} disabled={pag >= paginas - 1} style={btnPag(pag < paginas - 1)}>Siguiente</button>
+        <button onClick={() => setPagina(paginas - 1)} disabled={pag >= paginas - 1} style={btnPag(pag < paginas - 1)} aria-label="Última página">»</button>
+      </div>
+    </div>
+  );
+  return (
+    <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {([['todos', 'Todos'], ['salidas', 'Envíos y pagos'], ['entradas', 'Entradas'], ['conversiones', 'Conversiones'], ['otros', 'Otros']] as const)
+          .map(([k, n]) => <button key={k} onClick={() => setTipo(k)} style={chip(tipo === k)}>{n}</button>)}
+      </div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+        {([['todos', 'Cualquier estado'], ['ok', 'Completados'], ['curso', 'En proceso'], ['mal', 'Fallidos']] as const)
+          .map(([k, n]) => <button key={k} onClick={() => setEstado(k)} style={chip(estado === k)}>{n}</button>)}
+        <span style={{ width: 1, height: 20, background: C.b2, margin: '0 2px' }} />
+        {PERIODOS_ENVIO.map(([k, n]) => <button key={k} onClick={() => setPeriodo(k)} style={chip(periodo === k)}>{n}</button>)}
+      </div>
+      <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar beneficiario, documento, cuenta, referencia o monto"
+        style={{ width: '100%', height: 36, background: C.elev, border: `1px solid ${C.b1}`, borderRadius: 9, padding: '0 12px', color: C.text, fontSize: 12.5, outline: 'none', fontFamily: FONT }} />
+      <Paginador />
+      <Tarjeta style={{ padding: 0 }}>
+        {visibles.length === 0 ? (
+          <p style={{ fontSize: 12.5, color: C.sub, padding: 22, margin: 0, textAlign: 'center' }}>
+            {(movs ?? []).length === 0 ? 'Esta cuenta todavía no tiene movimientos.' : 'Ningún movimiento con estos filtros.'}
           </p>
-          <div style={{ flexShrink: 0 }}><Pill tono={tono as any}>{(estado || '—').toUpperCase()}</Pill></div>
-          {/* Preguntarle al proveedor por ESTE movimiento. Solo tiene sentido
-              en una dispersión: es el caso donde Mouv y Lincoin pueden decir
-              cosas distintas. */}
-          {String(t.type) === 'dispersion' && (
-            <button onClick={() => onSondear?.(t.id)} disabled={(sondeando ?? []).includes(String(t.id))}
-              style={{ flexShrink: 0, background: 'transparent', border: `1px solid ${C.b2}`, color: (sondeando ?? []).includes(String(t.id)) ? C.dim : C.sub, borderRadius: 8, padding: '4px 9px', fontSize: 10.5, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}>
-              {(sondeando ?? []).includes(String(t.id)) ? 'Consultando…' : 'Consultar'}
-            </button>
-          )}
-        </div>
-      );
-    })}
-  </Tarjeta>
-);
+        ) : visibles.map((t: any, i: number) => {
+          const entra = entraAlSaldo(t);
+          const estadoTxt = String(t.status ?? '');
+          const tono = tonoMov(t);
+          const sale = claseMov(t) === 'salidas';
+          const d = sale ? destinoEnvio(t) : null;
+          const mot = tono === 'mal' ? motivoFallo(t) : '';
+          return (
+            <div key={t.id ?? `${desde}-${i}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 11, padding: '12px 16px', borderTop: i === 0 ? 'none' : `1px solid ${C.b1}`, flexWrap: 'wrap' }}>
+              <div style={{ width: 28, height: 28, borderRadius: 8, flexShrink: 0, display: 'grid', placeItems: 'center', background: entra ? 'rgba(74,222,128,0.1)' : 'rgba(255,255,255,0.05)', color: entra ? C.green : C.sub }}>
+                <Ico d={entra ? I.abajo : String(t.type) === 'conversion' || String(t.type) === 'convert' ? I.cambio : I.arriba} size={14} />
+              </div>
+              <div style={{ minWidth: 0, flex: '1 1 220px' }}>
+                <p style={{ fontSize: 13, fontWeight: 600, margin: 0 }}>{t.concept ?? t.description ?? TIPOS[String(t.type)] ?? t.type ?? 'Movimiento'}</p>
+                {/* A quién: la línea que faltaba. */}
+                {d && d.nombre !== '—' && (
+                  <p style={{ fontSize: 12.5, color: C.text, margin: '2px 0 0' }}>
+                    → {d.nombre}{d.doc ? <span style={{ color: C.sub, fontFamily: MONO, fontSize: 11 }}> · {d.doc}</span> : null}
+                  </p>
+                )}
+                {d && (
+                  <p style={{ fontSize: 11.5, color: C.sub, margin: '2px 0 0' }}>
+                    {rielEnvio(t)}{d.banco ? ` · ${d.banco}` : ''}{d.cuenta ? <span style={{ fontFamily: MONO }}> · {d.cuenta}</span> : null}
+                  </p>
+                )}
+                <p style={{ fontSize: 11, color: C.dim, margin: '2px 0 0', fontFamily: MONO }}>{fechaHora(t.createdAt ?? t.date)}{t.providerRef ? ` · ${t.providerRef}` : t.reference ? ` · ${t.reference}` : ''}</p>
+                {mot && <p style={{ fontSize: 11.5, color: C.red, margin: '4px 0 0', wordBreak: 'break-word' }}>{mot}</p>}
+              </div>
+              <div style={{ textAlign: 'right', flexShrink: 0, marginLeft: 'auto' }}>
+                <p style={{ fontSize: 13, fontWeight: 700, margin: 0, whiteSpace: 'nowrap' }}>
+                  {entra ? '+' : '−'}{money(Math.abs(Number(t.amount) || 0), String(t.currency ?? '').startsWith('COP') ? 0 : 2)} <span style={{ color: C.sub, fontWeight: 500, fontSize: 11 }}>{String(t.currency ?? '').split('_')[0]}</span>
+                </p>
+                <div style={{ marginTop: 5, display: 'flex', gap: 6, justifyContent: 'flex-end', alignItems: 'center' }}>
+                  <Pill tono={tono as any}>{(estadoTxt || '—').toUpperCase()}</Pill>
+                  {/* Preguntarle al proveedor por ESTE movimiento: solo en una
+                      dispersión, que es donde el proveedor y Lincoin pueden
+                      decir cosas distintas. */}
+                  {String(t.type) === 'dispersion' && (
+                    <button onClick={() => onSondear?.(t.id)} disabled={(sondeando ?? []).includes(String(t.id))}
+                      style={{ background: 'transparent', border: `1px solid ${C.b2}`, color: (sondeando ?? []).includes(String(t.id)) ? C.dim : C.sub, borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                      {(sondeando ?? []).includes(String(t.id)) ? 'Consultando…' : 'Consultar'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          );
+        })}
+      </Tarjeta>
+      <Paginador />
+    </div>
+  );
+};
 
 // ── Tab: Envíos y pagos ──────────────────────────────────────────────────
 // Lo que el cliente MANDA: envíos Bre-B y ACH, retiros, pagos a otros
