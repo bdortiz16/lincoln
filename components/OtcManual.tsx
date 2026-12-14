@@ -306,6 +306,9 @@ const NuevoCierre: React.FC<{ userId: string; showToast?: (m: string) => void; s
     const [red, setRed]       = useState<RedOtc>('TRX');
     const [verif, setVerif]   = useState<any>(null);
     const [exigeWallet, setExigeWallet] = useState(true);
+    // Tope por cierre en USDT (14 dic). Lo manda el servidor, que es el que
+    // decide; 50.000 mientras no llega la cotización.
+    const [maxUsdt, setMaxUsdt] = useState(50_000);
     const [nota, setNota]     = useState('');
     // Las consultas de Lincoin Risk: verificar la wallet gasta una (23 nov).
     const [cuentaRisk, setCuentaRisk] = useState<any>(null);
@@ -340,6 +343,7 @@ const NuevoCierre: React.FC<{ userId: string; showToast?: (m: string) => void; s
         if (Number(r?.ventanaMin) > 0) setVentanaMin(Number(r.ventanaMin));
         if (r?.margenPct != null) setMargenPct(Number(r.margenPct));
         if (typeof r?.exigeWallet === 'boolean') setExigeWallet(r.exigeWallet);
+        if (Number(r?.maxUsdt) > 0) setMaxUsdt(Number(r.maxUsdt));
         if (r?.ajusteCop != null) setAjusteCop(Number(r.ajusteCop));
         if (r?.ok && r.rate != null) {
             setTasa(Number(r.rate));
@@ -371,10 +375,13 @@ const NuevoCierre: React.FC<{ userId: string; showToast?: (m: string) => void; s
     }, [tasa, cargandoTasa, pedirTasa]);
 
     const n = Number(monto);
-    const montoOk = Number.isFinite(n) && n > 0;
+    const montoPositivo = Number.isFinite(n) && n > 0;
     const envMoneda = side === 'vende_usdt' ? 'USDT' : 'COP';
     const recMoneda = side === 'vende_usdt' ? 'COP' : 'USDT';
-    const recibe = (montoOk && tasa != null) ? redondearRecibe(side === 'vende_usdt' ? n * tasa : n / tasa, recMoneda) : null;
+    const recibe = (montoPositivo && tasa != null) ? redondearRecibe(side === 'vende_usdt' ? n * tasa : n / tasa, recMoneda) : null;
+    // Vende: lo que manda; compra: lo que recibe en USDT.
+    const pasaTope = montoPositivo && (side === 'vende_usdt' ? n : (recibe ?? 0)) > maxUsdt;
+    const montoOk = montoPositivo && !pasaTope;
     const plazoTxt = ventanaMin ? `${ventanaMin} minutos` : 'un plazo corto';
     // La verificación vale para ESA wallet en ESA red: si la cambia, hay que
     // volver a verificar (el servidor exige lo mismo al crear).
@@ -392,6 +399,7 @@ const NuevoCierre: React.FC<{ userId: string; showToast?: (m: string) => void; s
     };
     const enviarUnaVez = async () => {
         setError(null);
+        if (pasaTope) { setError(`El máximo por cierre es ${maxUsdt.toLocaleString('es-CO')} USDT.`); return; }
         if (!montoOk) { setError('Escribe cuánto quieres enviar.'); return; }
         if (!walletOk) { setError('Verifica la wallet desde donde envías los USDT: solo se aceptan wallets de riesgo bajo.'); return; }
         setEnviando(true);
@@ -520,6 +528,11 @@ const NuevoCierre: React.FC<{ userId: string; showToast?: (m: string) => void; s
                             />
                             <Moneda m={envMoneda} />
                         </div>
+                        {pasaTope && (
+                            <p style={{ margin: '6px 0 0', fontSize: 12.5, color: '#F87171', fontWeight: 600 }}>
+                                El máximo por cierre es {maxUsdt.toLocaleString('es-CO')} USDT.
+                            </p>
+                        )}
                         {/* La tasa justo debajo del monto (pedido del dueño, 23 nov). */}
                         {tasa != null && (
                             <p style={{ margin: '6px 0 0', fontSize: 12.5, color: '#878E88' }}>

@@ -69,6 +69,16 @@ const VIVOS: Estado[] = ['abierta', 'en_proceso', 'esperando_pago', 'pagada']
 // bandeja con veinte solicitudes y la mesa deja de ver las reales.
 const MAX_VIVOS_POR_CLIENTE = 5
 
+// Tope por cierre (14 dic, decisión del dueño: "que no puedan cerrar más de
+// 50k en mesa OTC"). En USDT: lo que manda quien vende, o lo que recibe
+// quien compra. Se revisa al crear y cada vez que la tasa cambia lo que
+// recibe (fijar_tasa, corregir_tasa); la pantalla lo muestra, pero la regla
+// vive acá.
+const MAX_USDT_CIERRE = 50_000
+const usdtDelCierre = (side: string, from: number, to: number | null): number | null =>
+  side === 'vende_usdt' ? from : (to != null && Number.isFinite(to) ? to : null)
+const msgTope = () => `El máximo por cierre en la mesa es ${MAX_USDT_CIERRE.toLocaleString('es-CO')} USDT.`
+
 // ─── Validacion del caller ──────────────────────────────
 // Mismo patron que finity-proxy:
 //   0) service_role  → llamada interna
@@ -1254,7 +1264,7 @@ Deno.serve(async (req) => {
         const emSinTasa = await estadoMesa()
         return json(200, {
           ok: true, rate: null, referencia: null, margenPct: c.margenPct,
-          toAmount: null, indicativa: true, exigeWallet,
+          toAmount: null, indicativa: true, exigeWallet, maxUsdt: MAX_USDT_CIERRE,
           mesa: { abierta: emSinTasa.abierta, proxima: emSinTasa.proxima, hoy: emSinTasa.hoy, dia: emSinTasa.dia },
           // Al cliente no le corresponde saber QUIEN nos da la tasa ni por que
           // fallo: el motivo del proveedor puede nombrarlo o filtrar detalle de
@@ -1273,7 +1283,7 @@ Deno.serve(async (req) => {
       const em = await estadoMesa()
       return json(200, {
         ok: true, rate: c.rate, referencia: c.referencia, margenPct: c.margenPct,
-        toAmount: to, indicativa: true, ajusteCop: c.ajusteCop, exigeWallet,
+        toAmount: to, indicativa: true, ajusteCop: c.ajusteCop, exigeWallet, maxUsdt: MAX_USDT_CIERRE,
         // El plazo que corre desde que pide el cierre: la pantalla lo dice
         // ANTES de que lo pida (la tasa queda fija al crear, ver 'crear').
         ventanaMin: await ventanaPago(),
@@ -1321,6 +1331,9 @@ Deno.serve(async (req) => {
       }
       const monto = num(payload.fromAmount)
       if (!(monto > 0)) return json(400, { ok: false, error: 'el monto tiene que ser mayor a cero' })
+      if (side === 'vende_usdt' && monto > MAX_USDT_CIERRE) {
+        return json(400, { ok: false, error: 'tope_cierre', message: msgTope(), maxUsdt: MAX_USDT_CIERRE })
+      }
 
       // Vende USDT: el COP lo acredita la mesa en el canal que ELLA elige al
       // completar (ver CANALES_MESA); lo que mande una pantalla vieja se
@@ -1362,6 +1375,9 @@ Deno.serve(async (req) => {
       const to_amount = rate != null
         ? redondearRecibe(side === 'vende_usdt' ? monto * rate : monto / rate, to_currency)
         : null
+      if (side === 'compra_usdt' && (usdtDelCierre(side, monto, to_amount) ?? 0) > MAX_USDT_CIERRE) {
+        return json(400, { ok: false, error: 'tope_cierre', message: msgTope(), maxUsdt: MAX_USDT_CIERRE })
+      }
 
       // El plazo arranca al CREAR, no cuando la mesa contesta: el cliente ya vio
       // la tasa y ya puede pagar. Hacerlo esperar a una confirmacion para
@@ -1617,6 +1633,9 @@ Deno.serve(async (req) => {
 
       const monto = Number(r.cierre.from_amount)
       const to = redondearRecibe(r.cierre.side === 'vende_usdt' ? monto * rate : monto / rate, String(r.cierre.to_currency))
+      if ((usdtDelCierre(String(r.cierre.side), monto, to) ?? 0) > MAX_USDT_CIERRE) {
+        return json(400, { ok: false, error: 'tope_cierre', message: `${msgTope()} Con esa tasa este cierre lo pasa.` })
+      }
 
       // El reloj arranca ACA, no al crear la solicitud: antes de que la mesa
       // diga a que tasa la toma, el cliente no tiene contra que pagar.
@@ -1676,6 +1695,9 @@ Deno.serve(async (req) => {
       }
       const monto = Number(r.cierre.from_amount)
       const to = redondearRecibe(r.cierre.side === 'vende_usdt' ? monto * rate : monto / rate, String(r.cierre.to_currency))
+      if ((usdtDelCierre(String(r.cierre.side), monto, to) ?? 0) > MAX_USDT_CIERRE) {
+        return json(400, { ok: false, error: 'tope_cierre', message: `${msgTope()} Con esa tasa este cierre lo pasa.` })
+      }
       const toAntes = Number(r.cierre.to_amount)
       const correccion = {
         de: antes > 0 ? antes : null, a: rate, recibeAntes: Number.isFinite(toAntes) ? toAntes : null, recibe: to,
