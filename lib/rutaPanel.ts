@@ -26,6 +26,12 @@ export function panelDeLaDireccion(host?: string, path?: string): Panel {
         if (/^\/colaborador(es)?\/?$/.test(p)) return 'colaboradores';
         return 'empresas';
     }
+    // En los dominios de clientes (lincoin.me, www., app., neo.) el panel NO
+    // existe: esas direcciones son como cualquier otra que no existe y
+    // muestran la página de Lincoin. Ni siquiera mandan al subdominio, para
+    // no anunciar dónde está el panel (decisión del 14 dic). Las rutas viejas
+    // solo quedan en local y en las vistas previas, para probar.
+    if (esDominioLincoin(host)) return null;
     if (p.startsWith('/admin-personas')) return 'personas';
     if (/^\/colaboradores\/?$/.test(p)) return 'colaboradores';
     if (p === '/admin-empresas' || p === '/admin') return 'empresas';
@@ -59,17 +65,6 @@ export const esDominioLincoin = (host?: string): boolean => {
 /** Dirección completa del panel para una ruta del subdominio ('/', '/colaborador', '/personas'). */
 export const urlPanel = (ruta: '/' | '/colaborador' | '/personas' = '/'): string =>
     esDominioLincoin() ? `${ORIGEN_PANEL}${ruta === '/' ? '/' : ruta}` : (ruta === '/colaborador' ? RUTA_COLABORADORES_PRINCIPAL : ruta === '/personas' ? '/admin-personas' : RUTA_ADMIN_PRINCIPAL);
-/** Si esta pestaña es una dirección vieja del panel en un dominio de Lincoin, a dónde mandarla. */
-export function redireccionAlPanel(host?: string, path?: string, search?: string): string | null {
-    const h = host ?? (typeof window !== 'undefined' ? window.location.hostname : '');
-    if (!esDominioLincoin(h) || esHostAdmin(h)) return null;
-    const panel = panelDeLaDireccion(h, path);
-    if (!panel) return null;
-    const ruta = panel === 'colaboradores' ? '/colaborador' : panel === 'personas' ? '/personas' : '/';
-    const q = search ?? (typeof window !== 'undefined' ? window.location.search : '');
-    // La invitación de un colaborador trae ?invitacion=…: se conserva.
-    return `${ORIGEN_PANEL}${ruta}${q || ''}`;
-}
 
 export const esCuentaColaborador = (perfil: any): boolean =>
   !!(perfil?.colaborador || perfil?.raw_data?.colaborador);

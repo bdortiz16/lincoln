@@ -7,7 +7,7 @@ import { SystemConfigProvider } from './context/SystemConfigContext';
 import { DatabaseProvider } from './context/DatabaseContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { lazyNamed } from './lib/lazyRetry';
-import { panelDeLaDireccion, redireccionAlPanel } from './lib/rutaPanel';
+import { panelDeLaDireccion } from './lib/rutaPanel';
 import { registrarSW } from './components/pushLincoin';
 import { AvisoVersionNueva } from './components/AvisoVersionNueva';
 
@@ -22,11 +22,9 @@ const AdminEmpresasApp = lazyNamed(() => import('./components/AdminEmpresasApp')
 // Hidden admin URL: /admin-personas — runs in TOTAL isolation,
 // no Empresas providers, no Empresas auth.
 // En admin.lincoin.me la dirección decide igual (lib/rutaPanel.ts).
-// Las direcciones viejas del panel en lincoin.me mandan al subdominio antes
-// de montar nada (lib/rutaPanel.ts, 11 dic).
-const irAlPanel = typeof window !== 'undefined' ? redireccionAlPanel() : null;
-if (irAlPanel) { try { window.location.replace(irAlPanel); } catch { /* */ } }
-const panelActual = typeof window !== 'undefined' && !irAlPanel ? panelDeLaDireccion() : null;
+// En lincoin.me el panel no existe: solo abre en admin.lincoin.me
+// (lib/rutaPanel.ts, 14 dic).
+const panelActual = typeof window !== 'undefined' ? panelDeLaDireccion() : null;
 const isPersonasAdminRoute = panelActual === 'personas';
 
 // /admin-empresas (y /admin): panel admin de la app con SU PROPIO login,
@@ -90,10 +88,7 @@ root.render(
   <React.StrictMode>
     <ErrorBoundary>
       <Suspense fallback={<div style={{ minHeight: '100vh', background: '#070808' }} />}>
-      {irAlPanel ? (
-        // Yendo a admin.lincoin.me: no se monta la app de clientes.
-        <div style={{ minHeight: '100vh', background: '#070808' }} />
-      ) : isDesbloquearRoute ? (
+      {isDesbloquearRoute ? (
         <DesbloquearCuenta />
       ) : isPersonasAdminRoute ? (
         // 🔒 Admin Personas: independiente, sin providers de Empresas
