@@ -89,6 +89,13 @@ const estadoConsulta = (c: any): string | null => {
   }
   return null;
 };
+// Las fuentes que le faltan a un caso, sin repetidas. Sin detalle de
+// Sarblock queda en "Sin detalle" para que no desaparezca del filtro.
+const SIN_DETALLE = 'Sin detalle';
+const fuentesFaltan = (c: any): string[] => {
+  const l = (c.consulta?.fuentesConError ?? []).map((x: any) => String(x).trim()).filter(Boolean);
+  return l.length ? [...new Set<string>(l)] : [SIN_DETALLE];
+};
 const hace = (iso?: string | null) => {
   if (!iso) return '—';
   const ms = Date.now() - new Date(iso).getTime();
@@ -168,6 +175,10 @@ export const AdminCompliance: React.FC = () => {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; texto: string } | null>(null);
   const [filtro, setFiltro] = useState<string>('todo');
+  // Dentro de "Fuente pendiente": cuál fuente falta (Procuraduría, Rama…).
+  // Cuando una fuente se cae, cumplimiento verifica a mano los de esa fuente
+  // en bloque (pedido del 14 dic). '' = todas.
+  const [fuenteVer, setFuenteVer] = useState('');
   const [q, setQ] = useState('');
   const [abierto, setAbierto] = useState<string | null>(null);
   const [verHallazgos, setVerHallazgos] = useState<string | null>(null);
@@ -375,11 +386,23 @@ export const AdminCompliance: React.FC = () => {
     return casos.filter(c => {
       // "Todo" es la bandeja de PENDIENTES: lo aprobado queda archivado aparte.
       if (filtro === 'todo' ? c.alerta === 'aprobado_manual' : c.alerta !== filtro) return false;
+      if (filtro === 'fuente_pendiente' && fuenteVer && !fuentesFaltan(c).includes(fuenteVer)) return false;
       if (!t) return true;
       return [c.nombreInscrito, c.nombreReal, c.documento, c.cliente?.nombre, c.cliente?.email, c.cliente?.documento]
         .some(v => String(v ?? '').toLowerCase().includes(t));
     });
-  }, [casos, filtro, q]);
+  }, [casos, filtro, q, fuenteVer]);
+  // Conteo por fuente sobre los pendientes de fuente (sin el filtro de fuente).
+  const porFuente = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const c of casos) {
+      if (c.alerta !== 'fuente_pendiente') continue;
+      for (const f of fuentesFaltan(c)) m.set(f, (m.get(f) ?? 0) + 1);
+    }
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [casos]);
+  useEffect(() => { if (filtro !== 'fuente_pendiente') setFuenteVer(''); }, [filtro]);
+  useEffect(() => { if (fuenteVer && !porFuente.some(([f]) => f === fuenteVer)) setFuenteVer(''); }, [porFuente, fuenteVer]);
 
   if (!datos) {
     return (
@@ -500,6 +523,22 @@ export const AdminCompliance: React.FC = () => {
               style={{ fontSize: 11.5, fontWeight: 700, padding: '6px 12px', borderRadius: 999, border: 'none', background: C.text, color: '#0A0A0A', cursor: reintentandoTodos ? 'wait' : 'pointer' }}>
               {reintentandoTodos ? `Reintentando ${reintentandoTodos.hechos}/${reintentandoTodos.total}…` : `Reintentar todos (${visibles.filter(pegada).length})`}
             </button>
+          )}
+          {filtro === 'fuente_pendiente' && porFuente.length > 0 && (
+            <div style={{ flexBasis: '100%', display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+              <span style={{ fontSize: 11, color: C.dim, marginRight: 2 }}>Fuente que falta:</span>
+              {[['', casos.filter(c => c.alerta === 'fuente_pendiente').length] as [string, number], ...porFuente].map(([f, n]) => (
+                <button key={f || 'todas'} onClick={() => setFuenteVer(f)} className="cmp-foco transition-colors"
+                  style={{
+                    fontSize: 11, fontWeight: 600, padding: '4px 10px', borderRadius: 999,
+                    border: `1px solid ${fuenteVer === f ? 'rgba(255,255,255,0.2)' : C.border}`,
+                    background: fuenteVer === f ? 'rgba(255,255,255,0.08)' : 'transparent',
+                    color: fuenteVer === f ? C.text : C.sub,
+                  }}>
+                  {f || 'Todas'} <span style={{ color: C.dim }}>{n}</span>
+                </button>
+              ))}
+            </div>
           )}
           <div style={{ position: 'relative', flex: '1 1 200px', minWidth: 160 }}>
             <Search size={14} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: C.sub }} />
