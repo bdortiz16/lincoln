@@ -855,33 +855,69 @@ function tasaDeOrdenFinity(c: any): number | null {
 
 // 1. Bloquear la tasa en Finity. No frena el cierre: si Finity falla, el
 // cierre sigue como siempre y la mesa queda avisada.
-async function bloquearTasaFinity(cierreId: string): Promise<void> {
+// 14 dic: OTC-B94F38 (50.000) se pagó 5 s después de crearse —el envío ya
+// estaba en la red— y la orden de Finity no se creó: este paso corría después
+// y, al ver el cierre ya pagado, no hacía nada. Quedó sin orden y sin
+// convertir. Ahora:
+//   · los caminos que pagan (pago automático y «Completar») aseguran la
+//     orden ANTES de acreditar, así que ningún cierre se paga sin ella;
+//   · un candado por cierre evita que dos caminos creen dos órdenes a la
+//     vez: el segundo espera la del primero;
+//   · lo guardado se escribe sobre el payout leído en ese momento, no sobre
+//     uno viejo, para no borrar lo que otro escribió entre medio.
+// `reemplazar`: renegociar la tasa (fijar_tasa) crea una orden nueva aunque
+// ya haya una. `completado`: la mesa la crea a mano para un cierre ya pagado
+// que quedó sin orden (finity_crear_orden).
+async function bloquearTasaFinity(cierreId: string, opts: { reemplazar?: boolean; completado?: boolean } = {}): Promise<{ ok: boolean; motivo?: string }> {
   const cfg = await recaudoConfig()
-  if (!cfg.cerrarSinSaldo) return
-  const { data: c } = await db.from('otc_closes').select('*').eq('id', cierreId).maybeSingle()
-  const cierre = c as any
-  if (!cierre || cierre.side !== 'vende_usdt' || cierre.status !== 'esperando_pago' || cierre.completada_at) return
-  const monto = Math.round((Number(cierre.from_amount) - cfg.descuentoUsd) * 100) / 100
-  if (!(monto > 0)) return
-  const r = await llamarFinity('pending_crear', { amount: monto, ref: cierre.ref })
-  const o = r?.ok ? leerOrdenFinity(r.data) : null
-  const finity = o?.id
-    ? { ordenId: o.id, estado: o.estado ?? 'PENDING_FUNDS', monto, descuentoUsd: cfg.descuentoUsd, toAmount: o.toAmount, tasa: o.tasa, creadaAt: ahora(), intentos: 0 }
-    : { estado: 'error', monto, descuentoUsd: cfg.descuentoUsd, error: motivoFinity(r), at: ahora() }
-  // Al renegociar la tasa (fijar_tasa otra vez) queda una orden vieja sin
-  // confirmar: Finity no deja cancelarla, y sin confirmar no mueve nada. Se
-  // guarda para que la mesa la vea, y se confirma solo la última.
-  const antes = cierre.payout?.finity
-  const anteriores = antes ? [...(Array.isArray(cierre.payout?.finityAnteriores) ? cierre.payout.finityAnteriores : []), antes].slice(-5) : undefined
-  await db.from('otc_closes').update({
-    payout: { ...(cierre.payout ?? {}), finity, ...(anteriores ? { finityAnteriores: anteriores } : {}) },
-    updated_at: ahora(),
-  }).eq('id', cierre.id).is('completada_at', null)
+  if (!cfg.cerrarSinSaldo && !opts.completado) return { ok: false, motivo: 'El cierre sin saldo en Finity está apagado en Mesa OTC.' }
+  const llave = `otc-finity:${cierreId}`
+  const cand = await reclamarCandado(db, llave, 90, null, 'otc_finity_orden')
+  if (cand === 'ocupado') {
+    // Otro camino la está creando: se espera a que quede guardada.
+    for (let k = 0; k < 12; k++) {
+      await new Promise(res => setTimeout(res, 1000))
+      const { data: x } = await db.from('otc_closes').select('payout').eq('id', cierreId).maybeSingle()
+      if ((x as any)?.payout?.finity?.ordenId) return { ok: true }
+    }
+    return { ok: false, motivo: 'Otra solicitud está creando la orden en Finity: intenta de nuevo en un momento.' }
+  }
   try {
-    await db.from('audit_log').insert({ action: 'otc_manual.finity_bloqueo', metadata: { cierre: cierre.ref, ...finity } })
-  } catch { /* la auditoría no frena */ }
-  if (!o?.id) {
-    await avisarMesa(`Tasa sin bloquear en ${cierre.ref}`, `No se pudo crear la orden sin saldo en Finity (${finity.error}). El cierre sigue; la conversión va a mano.`, `otc-${cierre.ref}`)
+    const { data: c } = await db.from('otc_closes').select('*').eq('id', cierreId).maybeSingle()
+    const cierre = c as any
+    if (!cierre || cierre.side !== 'vende_usdt') return { ok: false, motivo: 'Solo los cierres de venta de USDT llevan orden en Finity.' }
+    const vivo = ['esperando_pago', 'pagada'].includes(String(cierre.status)) && !cierre.completada_at
+    const pagado = String(cierre.status) === 'completada'
+    if (!(vivo || (opts.completado && pagado))) return { ok: false, motivo: 'El cierre no está en un estado que lleve orden.' }
+    if (cierre.payout?.finity?.ordenId && !opts.reemplazar) return { ok: true }
+    const monto = Math.round((Number(cierre.from_amount) - cfg.descuentoUsd) * 100) / 100
+    if (!(monto > 0)) return { ok: false, motivo: 'El monto menos el descuento no da para una orden.' }
+    const r = await llamarFinity('pending_crear', { amount: monto, ref: cierre.ref })
+    const o = r?.ok ? leerOrdenFinity(r.data) : null
+    const finity = o?.id
+      ? { ordenId: o.id, estado: o.estado ?? 'PENDING_FUNDS', monto, descuentoUsd: cfg.descuentoUsd, toAmount: o.toAmount, tasa: o.tasa, creadaAt: ahora(), intentos: 0, ...(opts.completado ? { aMano: true } : {}) }
+      : { estado: 'error', monto, descuentoUsd: cfg.descuentoUsd, error: motivoFinity(r), at: ahora() }
+    // Al renegociar la tasa queda una orden vieja sin confirmar: Finity no
+    // deja cancelarla, y sin confirmar no mueve nada. Se guarda para que la
+    // mesa la vea, y se confirma solo la última.
+    const { data: fresco } = await db.from('otc_closes').select('payout').eq('id', cierreId).maybeSingle()
+    const payoutAhora = ((fresco as any)?.payout ?? cierre.payout ?? {}) as Record<string, any>
+    const antes = payoutAhora.finity
+    const anteriores = antes ? [...(Array.isArray(payoutAhora.finityAnteriores) ? payoutAhora.finityAnteriores : []), antes].slice(-5) : undefined
+    await db.from('otc_closes').update({
+      payout: { ...payoutAhora, finity, ...(anteriores ? { finityAnteriores: anteriores } : {}) },
+      updated_at: ahora(),
+    }).eq('id', cierre.id)
+    try {
+      await db.from('audit_log').insert({ action: 'otc_manual.finity_bloqueo', metadata: { cierre: cierre.ref, ...finity } })
+    } catch { /* la auditoría no frena */ }
+    if (!o?.id) {
+      await avisarMesa(`Tasa sin bloquear en ${cierre.ref}`, `No se pudo crear la orden sin saldo en Finity (${(finity as any).error}). La conversión va a mano.`, `otc-${cierre.ref}`)
+      return { ok: false, motivo: String((finity as any).error) }
+    }
+    return { ok: true }
+  } finally {
+    if (cand === 'ok') await soltarCandado(db, llave)
   }
 }
 
@@ -1027,15 +1063,20 @@ async function vigilarDepositos(soloId?: string): Promise<{ revisados: number; p
             await avisarMesa(`Depósito sin pagar en ${cierre.ref}`, bloqueo ? `Llegaron los USDT pero ${bloqueo.replace('Esta cuenta', 'la cuenta del cliente')}` : 'Llegaron los USDT pero el cierre no tiene tasa o monto: complétalo a mano.', `otc-${cierre.ref}`)
             continue
           }
-          const tv = tasaDeOrdenFinity(cierre)
-          const res = await completarCierre(cierre, destino, tv, 'Pago automático', { deposito }, { ventaAuto: !!tv })
+          // La orden de Finity ANTES de acreditar (ver bloquearTasaFinity), y
+          // el cierre leído de nuevo para no pisar lo que se acaba de guardar.
+          await bloquearTasaFinity(cierre.id).catch(e => console.error('[otc-mesa] orden Finity al pagar', cierre.ref, e?.message ?? e))
+          const { data: fresco } = await db.from('otc_closes').select('*').eq('id', cierre.id).maybeSingle()
+          const cPago = (fresco as any) ?? cierre
+          const tv = tasaDeOrdenFinity(cPago)
+          const res = await completarCierre(cPago, destino, tv, 'Pago automático', { deposito }, { ventaAuto: !!tv })
           if (res.status === 200 && !res.body?.yaEstaba) {
             out.pagados.push(cierre.ref)
             try {
               await db.from('audit_log').insert({ user_id: cierre.user_id, action: 'otc_manual.pago_automatico', metadata: { cierre: cierre.ref, ...deposito, acreditado: res.body?.acreditado, billetera: destino } })
             } catch { /* la auditoría no frena */ }
             await avisarMesa(`Cierre ${cierre.ref} pagado`, `Llegaron ${m.total} USDT y se acreditaron ${Number(res.body?.acreditado ?? 0).toLocaleString('es-CO', { maximumFractionDigits: 0 })} COP al cliente.`, `otc-${cierre.ref}`)
-            if (cierre.payout?.finity?.ordenId) await confirmarFinity(cierre.id).catch(() => null)
+            if (cPago.payout?.finity?.ordenId) await confirmarFinity(cierre.id).catch(() => null)
           } else if (res.status !== 200) {
             // Un crédito que NO se hizo (falla segura o el cierre cambió) suelta
             // las transacciones para el próximo intento. Una acreditación
@@ -1241,7 +1282,7 @@ Deno.serve(async (req) => {
     }
 
     // Acciones que solo puede hacer la mesa.
-    const SOLO_MESA = new Set(['lista', 'tomar', 'fijar_tasa', 'corregir_tasa', 'completar', 'registrar_venta', 'cancelar_mesa', 'notas', 'resumen', 'config_get', 'config_set', 'revisar_deposito', 'finity_confirmar', 'finity_ordenes'])
+    const SOLO_MESA = new Set(['lista', 'tomar', 'fijar_tasa', 'corregir_tasa', 'completar', 'registrar_venta', 'cancelar_mesa', 'notas', 'resumen', 'config_get', 'config_set', 'revisar_deposito', 'finity_confirmar', 'finity_ordenes', 'finity_crear_orden'])
     if (SOLO_MESA.has(action) && !caller.admin) {
       return json(403, { ok: false, error: 'solo la mesa' })
     }
@@ -1662,7 +1703,7 @@ Deno.serve(async (req) => {
       if (r.cierre.side === 'vende_usdt') {
         const ins = await instruccionRecaudo(r.cierre)
         if (ins) await escribirMensaje(r.cierre.id, 'sistema', ins)
-        await bloquearTasaFinity(r.cierre.id).catch(e => console.error('[otc-mesa] bloqueo Finity', r.cierre.ref, e?.message ?? e))
+        await bloquearTasaFinity(r.cierre.id, { reemplazar: true }).catch(e => console.error('[otc-mesa] bloqueo Finity', r.cierre.ref, e?.message ?? e))
       }
       return json(200, { ok: true, toAmount: to, venceAt: vence, ventanaMin: mins })
     }
@@ -1867,9 +1908,13 @@ Deno.serve(async (req) => {
       }
 
       {
+        // La orden de Finity antes de acreditar, y el cierre leído de nuevo.
+        if (r.cierre.side === 'vende_usdt') await bloquearTasaFinity(r.cierre.id).catch(e => console.error('[otc-mesa] orden Finity al completar', r.cierre.ref, e?.message ?? e))
+        const { data: fresco } = await db.from('otc_closes').select('*').eq('id', r.cierre.id).maybeSingle()
+        const cPago = (fresco as any) ?? r.cierre
         // Sin tasa de venta escrita, la de la orden sin saldo de Finity (si hay).
-        const tvFinity = tasaVenta ? null : tasaDeOrdenFinity(r.cierre)
-        const res = await completarCierre(r.cierre, destino, tasaVenta ?? tvFinity, caller.nombre ?? null, {}, { ventaAuto: !!tvFinity })
+        const tvFinity = tasaVenta ? null : tasaDeOrdenFinity(cPago)
+        const res = await completarCierre(cPago, destino, tasaVenta ?? tvFinity, caller.nombre ?? null, {}, { ventaAuto: !!tvFinity })
         // Completado a mano: si había una orden de Finity sin saldo, se
         // intenta confirmar ya (los USDT ya llegaron, si la mesa completa).
         if (res.status === 200 && !res.body?.yaEstaba) await confirmarFinity(r.cierre.id).catch(() => null)
@@ -2017,6 +2062,25 @@ Deno.serve(async (req) => {
       if (!r.ok) return json(404, { ok: false, error: r.motivo })
       return json(200, await confirmarFinity(r.cierre.id))
     }
+    // Crear la orden de Finity de un cierre que quedó sin ella (o cuya
+    // creación falló) y confirmarla si ya está pagado. Para casos como
+    // OTC-B94F38 (14 dic). La tasa es la de Finity en este momento.
+    if (action === 'finity_crear_orden') {
+      const r = await cargarCierre(String(payload.id ?? ''), caller)
+      if (!r.ok) return json(404, { ok: false, error: r.motivo })
+      if (r.cierre.payout?.finity?.ordenId) return json(409, { ok: false, mensaje: 'Este cierre ya tiene su orden en Finity.' })
+      const b = await bloquearTasaFinity(r.cierre.id, { completado: true })
+      if (!b.ok) return json(200, { ok: false, mensaje: b.motivo ?? 'No se pudo crear la orden en Finity.' })
+      try {
+        await db.from('audit_log').insert({ user_id: caller.userId ?? null, action: 'otc_manual.finity_orden_a_mano', metadata: { cierre: r.cierre.ref, por: caller.nombre ?? null } })
+      } catch { /* la auditoría no frena */ }
+      if (r.cierre.status === 'completada') {
+        const c = await confirmarFinity(r.cierre.id)
+        return json(200, { ok: true, mensaje: c.ok ? 'Orden creada y confirmada en Finity.' : `Orden creada. ${c.mensaje}: se reintenta cada minuto.` })
+      }
+      return json(200, { ok: true, mensaje: 'Orden creada en Finity.' })
+    }
+
     // Las órdenes sin saldo que Finity tiene abiertas.
     if (action === 'finity_ordenes') {
       const r = await llamarFinity('pending_listar', { page: 1, limit: 50 })

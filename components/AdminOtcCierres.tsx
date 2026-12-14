@@ -812,8 +812,10 @@ const AvisosTelefono: React.FC = () => {
 // se bloqueó la tasa en Finity. Con botones para no esperar la vuelta del
 // minuto: revisar la red ahora y confirmar la orden en Finity.
 const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierre, onCambio }) => {
-    const [ocupado, setOcupado] = useState<null | 'red' | 'finity'>(null);
+    const [ocupado, setOcupado] = useState<null | 'red' | 'finity' | 'orden'>(null);
     const [msg, setMsg] = useState<string | null>(null);
+    // Crear la orden pide un segundo toque: convierte USDT de Lincoin en Finity.
+    const [confirmaOrden, setConfirmaOrden] = useState(false);
     const p = cierre.payout ?? {};
     const f = p.finity;
     const dep = p.deposito;
@@ -837,6 +839,20 @@ const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierr
         setMsg(r?.mensaje ?? r?.error ?? 'Sin respuesta.');
         onCambio();
     };
+    // 14 dic: un cierre pagado antes de que se creara su orden quedó sin
+    // convertir (OTC-B94F38). Desde aquí se crea y se confirma.
+    const crearOrden = async () => {
+        if (!confirmaOrden) { setConfirmaOrden(true); return; }
+        setConfirmaOrden(false); setOcupado('orden'); setMsg(null);
+        const r = await callMesa('finity_crear_orden', { id: cierre.id });
+        setOcupado(null);
+        setMsg(r?.mensaje ?? r?.error ?? 'Sin respuesta.');
+        onCambio();
+    };
+    // Solo cierres recientes: uno viejo pudo convertirse por otro lado, y
+    // crearle una orden ahora convertiría USDT dos veces.
+    const reciente = Date.now() - new Date(cierre.created_at ?? 0).getTime() < 7 * 86_400_000;
+    const sinOrden = reciente && !f?.ordenId && ['esperando_pago', 'pagada', 'completada'].includes(String(cierre.status));
     const ESTADO_FIN: Record<string, { t: string; c: string }> = {
         PENDING_FUNDS: { t: 'Tasa bloqueada · esperando los USDT', c: '#FBBF24' },
         SUCCESS: { t: 'Convertida', c: VERDE },
@@ -860,6 +876,7 @@ const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierr
                 ) : (
                     <Fila icon={Clock} label="Depósito" valor={vivo ? 'Todavía no aparece en la red' : '—'} />
                 )}
+                {!f && reciente && <Fila icon={Lock} label="Finity" valor={<span style={{ color: '#FBBF24', fontWeight: 700 }}>Sin orden en Finity</span>} />}
                 {f && ef && (
                     <>
                         <Fila icon={Lock} label="Finity" valor={<span style={{ color: ef.c, fontWeight: 800 }}>{ef.t}</span>} />
@@ -874,6 +891,14 @@ const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierr
                         <button onClick={revisarRed} disabled={!!ocupado}
                             style={{ padding: '6px 11px', borderRadius: 8, fontSize: 11.5, fontWeight: 700, color: TXT, background: 'rgba(255,255,255,0.05)', border: `1px solid ${BORDE2}`, opacity: ocupado ? 0.5 : 1 }}>
                             {ocupado === 'red' ? 'Revisando…' : 'Revisar la red ahora'}
+                        </button>
+                    )}
+                    {sinOrden && (
+                        <button onClick={crearOrden} disabled={!!ocupado}
+                            style={{ padding: '6px 11px', borderRadius: 8, fontSize: 11.5, fontWeight: 700, color: confirmaOrden ? '#0C0E0D' : TXT, background: confirmaOrden ? '#FBBF24' : 'rgba(255,255,255,0.05)', border: `1px solid ${confirmaOrden ? '#FBBF24' : BORDE2}`, opacity: ocupado ? 0.5 : 1 }}>
+                            {ocupado === 'orden' ? 'Creando…' : confirmaOrden
+                                ? 'Confirmar: se crea a la tasa de ahora'
+                                : cierre.status === 'completada' ? 'Crear y confirmar orden en Finity' : 'Crear orden en Finity'}
                         </button>
                     )}
                     {f?.ordenId && f.estado !== 'SUCCESS' && (
