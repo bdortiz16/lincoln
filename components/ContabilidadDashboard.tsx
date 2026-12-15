@@ -1374,6 +1374,21 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
 
   // Todos los asientos de la cuenta.
   const asientos = useMemo(() => (transactions ?? []).filter(t => t.userId === userId).flatMap(asientosDe), [transactions, userId]);
+  // El saldo que tenía la cuenta justo DESPUÉS de cada movimiento (15 dic,
+  // pedido del dueño: "una columna de verificación de cuánto hay en cada
+  // movimiento"). Se acumula por moneda con TODOS los movimientos desde el
+  // primero, en orden de fecha, así que no depende del periodo ni del filtro.
+  // Es el mismo número de la columna Saldo del Excel (que lo toma de aquí).
+  // Lo rechazado no mueve el saldo (efecto 0); lo que está en proceso sí.
+  const saldoTras = useMemo(() => {
+    const m = new Map<Asiento, number>();
+    const acum: Record<string, number> = {};
+    for (const x of [...asientos].sort((p, q) => p.ts - q.ts)) {
+      acum[x.moneda] = (acum[x.moneda] ?? 0) + efecto(x);
+      m.set(x, acum[x.moneda]);
+    }
+    return m;
+  }, [asientos]);
   const R = rango(periodo), RA = rangoAnt(periodo);
   const enP = asientos.filter(a => en(a, R));
   // Moneda: la que tenga más movimientos en el periodo, salvo que se elija.
@@ -1703,12 +1718,6 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
     //    con lo de Siigo. El saldo de cada fila se acumula con TODOS los
     //    movimientos de la moneda desde el primero, así es el que tenía la
     //    cuenta justo después de esa operación.
-    const saldoTras = new Map<Asiento, number>();
-    let acumulado = 0;
-    for (const x of asientos.filter(x => x.moneda === moneda).sort((p, q) => p.ts - q.ts)) {
-      acumulado += efecto(x);
-      saldoTras.set(x, acumulado);
-    }
     const filasHoja = [...lista].sort((p, q) => p.ts - q.ts);
     const primera = filasHoja[0];
     const saldoInicial = primera ? (saldoTras.get(primera) ?? 0) - efecto(primera) : 0;
@@ -2218,10 +2227,10 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
           </div>
         </div>
         <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 820 }}>
-            <thead><tr>{['FECHA', 'MOVIMIENTO', 'MONTO', 'ESTADO', 'COMPROBANTE', 'FACTURA', ''].map((h, i) => <th key={h || 'acc'} style={{ fontSize: 10, fontWeight: 700, letterSpacing: '1.2px', color: C.tenue, textAlign: i === 2 ? 'right' : 'left', padding: '9px 20px', borderBottom: `1px solid ${C.borde}`, whiteSpace: 'nowrap' }}>{h}</th>)}</tr></thead>
+          <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 940 }}>
+            <thead><tr>{['FECHA', 'MOVIMIENTO', 'MONTO', 'SALDO', 'ESTADO', 'COMPROBANTE', 'FACTURA', ''].map((h, i) => <th key={h || 'acc'} title={h === 'SALDO' ? 'Cuánto quedó en la cuenta justo después de este movimiento' : undefined} style={{ fontSize: 10, fontWeight: 700, letterSpacing: '1.2px', color: C.tenue, textAlign: i === 2 || i === 3 ? 'right' : 'left', padding: '9px 20px', borderBottom: `1px solid ${C.borde}`, whiteSpace: 'nowrap' }}>{h}</th>)}</tr></thead>
             <tbody>
-              {mostrados.length === 0 && <tr><td colSpan={7} style={{ padding: '18px 20px', fontSize: 12.5, color: C.tenue }}>{soloSinFactura && listaBase.length ? `Todo lo filtrado de ${periodoTxt} ya tiene factura (o no aplica).` : soloRechazados ? `Ningún movimiento rechazado ni devuelto en ${periodoTxt}${filtroDir !== 'todos' || q ? ' con este filtro' : ''}.` : 'Sin movimientos que coincidan.'}</td></tr>}
+              {mostrados.length === 0 && <tr><td colSpan={8} style={{ padding: '18px 20px', fontSize: 12.5, color: C.tenue }}>{soloSinFactura && listaBase.length ? `Todo lo filtrado de ${periodoTxt} ya tiene factura (o no aplica).` : soloRechazados ? `Ningún movimiento rechazado ni devuelto en ${periodoTxt}${filtroDir !== 'todos' || q ? ' con este filtro' : ''}.` : 'Sin movimientos que coincidan.'}</td></tr>}
               {mostrados.map((a, i) => {
                 const rech = ESTADOS_RECHAZO.has(a.estado);
                 const porAnular = facturaDeRechazo(a);
@@ -2257,6 +2266,18 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
                       )}
                     </td>
                     <td style={{ padding: '11px 20px', fontSize: 13.5, fontWeight: 700, textAlign: 'right', fontVariantNumeric: 'tabular-nums', borderBottom: `1px solid ${C.borde}`, whiteSpace: 'nowrap', color: rech ? C.tenue : a.dir === 'in' ? C.entra : C.text, textDecoration: rech ? 'line-through' : 'none' }}>{a.dir === 'in' ? '+' : '−'}{fmtMon(a.monto, a.moneda)}</td>
+                    {/* SALDO: cuánto quedó después de este movimiento. Uno que no
+                        movió el saldo (rechazado) va tenue: repite el anterior. */}
+                    {(() => {
+                      const sd = saldoTras.get(a);
+                      const movio = efecto(a) !== 0;
+                      return (
+                        <td title={movio ? 'Saldo de la cuenta después de este movimiento' : 'No movió el saldo: es el que ya había'}
+                          style={{ padding: '11px 20px', fontSize: 13, fontWeight: 600, textAlign: 'right', fontVariantNumeric: 'tabular-nums', borderBottom: `1px solid ${C.borde}`, whiteSpace: 'nowrap', color: movio ? C.medio : C.tenue }}>
+                          {sd == null ? '—' : fmtMon(sd, a.moneda)}
+                        </td>
+                      );
+                    })()}
                     <td style={{ padding: '11px 20px', fontSize: 10, fontWeight: 700, letterSpacing: '0.5px', borderBottom: `1px solid ${C.borde}`, color: estadoColor(a.estado), whiteSpace: 'nowrap' }}>{a.estado.toUpperCase()}</td>
                     <td style={{ padding: '11px 20px', fontSize: 12.5, borderBottom: `1px solid ${C.borde}`, whiteSpace: 'nowrap', fontFamily: 'ui-monospace, monospace', color: f ? C.text : C.tenue }} title={f ? (f.enviado ? 'Enviado por correo' : 'Emitido; el correo no salió') : undefined}>
                       {f ? f.numero : (a.estado === 'Completado' ? '—' : '')}
