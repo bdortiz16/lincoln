@@ -9309,9 +9309,14 @@ Deno.serve(async (req: Request) => {
     // demás se busca en el servidor (usuarios_buscar).
     const incluir = idsValidos(new URL(req.url).searchParams.get('incluir'), 200)
     const conteo = (f: (q: any) => any) => f(db.from('users').select('id', { count: 'exact', head: true })).then((r: any) => r.count ?? null)
-    const [txRes, pendingRes, equipoRes, pendKycRes, otcRes, recientesRes, pedidos, nTotal, nEquipo, nEmpresas, nPendientes, nVerificados, nBloqueados, obligaciones] = await Promise.all([
+    const [txRes, pendingRes, procesandoRes, equipoRes, pendKycRes, otcRes, recientesRes, pedidos, nTotal, nEquipo, nEmpresas, nPendientes, nVerificados, nBloqueados, obligaciones] = await Promise.all([
       db.from('transactions').select('*').order('created_at', { ascending: false }).limit(200),
       db.from('transactions').select('*').eq('status', 'Pendiente').order('created_at', { ascending: false }).limit(500),
+      // Las Procesando también, sin importar la fecha (15 dic): un envío ACH
+      // del 11 dic que Finity sí pagó seguía Procesando, pero ya no estaba
+      // entre los 200 últimos y no salía en "sin confirmar" para darle
+      // "Sí se pagó". Lo que espera una decisión no puede depender del tope.
+      db.from('transactions').select('*').eq('status', 'Procesando').order('created_at', { ascending: false }).limit(500),
       db.from('users').select('*').eq('role', 'admin').limit(500),
       db.from('users').select('*').in('kyc_status', ['pending', 'in_review']).order('created_at', { ascending: false, nullsFirst: false }).limit(500),
       db.from('users').select('*').eq('raw_data->>otcEnabled', 'true').limit(1000),
@@ -9335,6 +9340,7 @@ Deno.serve(async (req: Request) => {
     const txById = new Map<string, Record<string, unknown>>()
     for (const t of (txRes.data ?? [])) txById.set(String((t as any).id), t)
     for (const t of (pendingRes.data ?? [])) txById.set(String((t as any).id), t)
+    for (const t of (procesandoRes.data ?? [])) txById.set(String((t as any).id), t)
     const allTx = Array.from(txById.values())
 
     // Los dueños de los movimientos cargados, para que cada fila tenga nombre.
