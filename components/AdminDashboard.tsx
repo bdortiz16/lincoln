@@ -979,14 +979,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
     // propia conciliación, que además relee los Completado por si el banco de
     // destino los devolvió después. El panel no la llamaba, y tres envíos
     // rechazados se quedaron Completado con la plata del cliente descontada.
-    const [r, c3] = await Promise.all([
+    // La Cuenta 2 (Finity) tampoco estaba: un ACH que Finity ya había pagado
+    // se quedó Procesando días (15 dic). reconcile_ach con todos:true le
+    // pregunta a Finity por todas las Procesando de la Cuenta 2.
+    const [r, c3, f2] = await Promise.all([
       llamarMouv({ action: 'reconcile_breb', todos: true }),
       llamarMouv({ action: 'reconcile_cuenta3', todos: true }),
+      llamarMouv({ action: 'reconcile_ach', todos: true }),
     ]);
     setConciliando(false);
-    if (!r?.ok && !c3?.ok) { setResConciliar({ error: r?.message || r?.error || c3?.message || c3?.error || 'No se pudo conciliar.' }); return; }
+    if (!r?.ok && !c3?.ok && !f2?.ok) { setResConciliar({ error: r?.message || r?.error || c3?.message || c3?.error || f2?.message || f2?.error || 'No se pudo conciliar.' }); return; }
 
-    const res = [...(r?.ok ? (r.results ?? []) : []), ...(c3?.ok ? (c3.results ?? []) : [])] as any[];
+    const res = [...(r?.ok ? (r.results ?? []) : []), ...(c3?.ok ? (c3.results ?? []) : []), ...(f2?.ok ? (f2.results ?? []) : [])] as any[];
     const dev = res.filter(x => x.result === 'refunded');
     const comp = res.filter(x => x.result === 'completed');
     const quedan = res.filter(x => x.result === 'still_processing' || x.result === 'sin_confirmar_revisar');
@@ -1462,6 +1466,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
   const [tesMes, setTesMes] = useState(() => hoyBog().slice(0, 7));
   const [tesDesde, setTesDesde] = useState(() => `${hoyBog().slice(0, 7)}-01`);
   const [tesHasta, setTesHasta] = useState(hoyBog);
+  // Fallos separados por cuenta (15 dic): cada cuenta es otro proveedor y se
+  // coteja en otra consola. 'todas' = sin filtro.
+  const [fallosCuenta, setFallosCuenta] = useState<string>('todas');
   const [tesFiltro, setTesFiltro] = useState<'todos' | 'cargue' | 'dispersion' | 'problemas'>('todos');
   const [tesQ, setTesQ] = useState('');
   const [tesMiembro, setTesMiembro] = useState('');
@@ -5846,6 +5853,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
       return t.toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
     };
     const fechaDe = (t: any) => t?.createdAt ?? t?.created_at ?? t?.raw_data?.requestedAt ?? t?.requestedAt ?? null;
+    // De qué cuenta salió cada fila, con la misma etiqueta que se muestra:
+    // «Bre-B» a secas es la Cuenta 1 (Mouv) y «ACH» a secas la Cuenta 2
+    // (Finity). Lo que no es de una cuenta COP (USDT, saldo) va en «Otros».
+    const cuentaDe = (t: any): string => {
+      const e = etiquetaRiel(t);
+      const m = /Cuenta (\d)/.exec(e);
+      if (m) return `Cuenta ${m[1]}`;
+      if (e === 'Bre-B') return 'Cuenta 1';
+      if (e === 'ACH') return 'Cuenta 2';
+      return 'Otros';
+    };
+    const enCuenta = (t: any) => fallosCuenta === 'todas' || cuentaDe(t) === fallosCuenta;
+    const cuentasF = ['Cuenta 1', 'Cuenta 2', 'Cuenta 3', 'Cuenta 4', 'Otros'];
+    const nPorCuenta = (k: string) => sinConfirmarList.filter(t => cuentaDe(t) === k).length + failuresList.filter(t => cuentaDe(t) === k).length;
+    const scVis = sinConfirmarList.filter(enCuenta);
+    const fallVis = failuresList.filter(enCuenta);
     return (
       <div className="space-y-4">
         <div className="flex items-center justify-between flex-wrap gap-2">
@@ -5854,6 +5877,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
             <p className="text-sm text-slate-500">Operaciones que necesitan una decisión: las que quedaron sin confirmar con el proveedor, y las que fallaron o fueron rechazadas con su error técnico real. Al cliente solo se le muestra un mensaje amable.</p>
           </div>
           <span title="Casos que piden una decisión: sin confirmar con el proveedor, reembolsos pendientes o por verificar. Los rechazos ya devueltos se listan abajo pero no cuentan." className="text-xs font-bold px-3 py-1.5 rounded-full bg-red-50 text-red-700 border border-red-200">{failuresCount} {failuresCount === 1 ? 'caso por resolver' : 'casos por resolver'}</span>
+        </div>
+
+        {/* Por cuenta (15 dic): cada una se coteja en la consola de su proveedor. */}
+        <div className="flex items-center flex-wrap" style={{ gap: 7 }}>
+          {[['todas', 'Todas', sinConfirmarList.length + failuresList.length] as [string, string, number], ...cuentasF.map(k => [k, k, nPorCuenta(k)] as [string, string, number])]
+            .filter(([k, , n]) => k === 'todas' || n > 0 || fallosCuenta === k)
+            .map(([k, rot, n]) => (
+              <button key={k} onClick={() => setFallosCuenta(k)}
+                style={{
+                  fontSize: 12, fontWeight: 700, padding: '6px 12px', borderRadius: 999, cursor: 'pointer',
+                  border: `1px solid ${fallosCuenta === k ? 'rgba(255,255,255,0.22)' : 'rgba(255,255,255,0.09)'}`,
+                  background: fallosCuenta === k ? 'rgba(255,255,255,0.08)' : 'transparent',
+                  color: fallosCuenta === k ? '#F4F4F2' : '#878E88',
+                }}>
+                {rot} <span style={{ color: 'rgba(244,244,242,0.45)' }}>{n}</span>
+              </button>
+            ))}
         </div>
 
         {/* PENDIENTES DE VERIFICAR — no son fallos.
@@ -5866,7 +5906,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
             como acento fino— y no en un bloque crema: un panel de color claro
             metido en una pantalla oscura se lee como un error de maquetación,
             no como una advertencia. */}
-        {sinConfirmarList.length > 0 && (
+        {scVis.length > 0 && (
           <div style={{ background: '#0C0E0D', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 14, overflow: 'hidden' }}>
             <div style={{ padding: '16px 18px', borderBottom: '1px solid rgba(255,255,255,0.07)' }}>
               <div className="flex items-center" style={{ gap: 9 }}>
@@ -5875,13 +5915,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
                   Pendientes de verificar con el proveedor
                 </h3>
                 <span style={{ fontSize: 11, fontWeight: 700, color: '#878E88', border: '1px solid rgba(255,255,255,0.14)', borderRadius: 999, padding: '2px 8px' }}>
-                  {sinConfirmarList.length}
+                  {scVis.length}
                 </span>
               </div>
               <p style={{ fontSize: 12.5, color: '#878E88', margin: '8px 0 0', lineHeight: 1.6, maxWidth: 720 }}>
                 Estos envíos siguen sin un estado confirmado por el proveedor. Probá primero{' '}
                 <span style={{ color: '#F4F4F2' }}>Conciliar ahora</span>: consulta el estado real de cada uno
-                y cierra solo los que Mouv confirma, reembolsando los devueltos. Lo que quede acá después
+                y cierra solo los que el proveedor confirma (Mouv, Finity o Coinsenda), reembolsando los devueltos. Lo que quede acá después
                 de eso es lo que hay que cotejar a mano en su consola por la referencia.
               </p>
               <button
@@ -5896,7 +5936,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
               </button>
             </div>
 
-            {sinConfirmarList.map((t: any) => (
+            {scVis.map((t: any) => (
               <div key={t.id} className="flex items-start justify-between flex-wrap"
                 style={{ gap: 14, padding: '14px 18px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
                 <div style={{ minWidth: 0, flex: '1 1 300px' }}>
@@ -5961,19 +6001,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
           </div>
         )}
 
-        {sinConfirmarList.length > 0 && failuresList.length > 0 && (
+        {scVis.length > 0 && fallVis.length > 0 && (
           <p style={{ fontSize: 11, fontWeight: 700, letterSpacing: '1.6px', color: '#878E88', margin: '26px 0 10px' }}>
             FALLOS Y RECHAZOS
           </p>
         )}
-        {failuresList.length === 0 ? (
+        {fallVis.length === 0 ? (
           <div className="bg-white rounded-xl border border-slate-200 p-10 text-center">
-            <p className="text-slate-700 font-semibold">Sin fallos recientes</p>
+            <p className="text-slate-700 font-semibold">{fallosCuenta === 'todas' ? 'Sin fallos recientes' : `Sin fallos en ${fallosCuenta}`}</p>
             <p className="text-slate-400 text-sm mt-1">Cuando una operación falle o sea rechazada, aparecerá aquí con su motivo técnico.</p>
           </div>
         ) : (
           <div className="space-y-3">
-            {failuresList.map((t: any) => (
+            {fallVis.map((t: any) => (
               <div key={t.id} className="bg-white rounded-xl border border-slate-200 p-4">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div className="min-w-0">

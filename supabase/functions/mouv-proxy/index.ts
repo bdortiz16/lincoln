@@ -3100,6 +3100,37 @@ Deno.serve(async (req: Request) => {
   // siguen 'Procesando' y actualiza: COMPLETED → Completado ·
   // FAILED/CANCELLED → Rechazado + REEMBOLSO (monto + comisión) al riel.
   // Idempotente (flag refunded). La llama el frontend al abrir Movimientos.
+  // ── Barrido de admin de la Cuenta 2 (Finity), todos los clientes ──────
+  // 15 dic: un ACH del 11 dic que Finity ya había pagado seguía Procesando y
+  // en Fallos no había cómo pedirle a Finity el estado: «Conciliar ahora»
+  // solo preguntaba a Mouv y a Coinsenda. Ahora también relee aquí TODAS las
+  // Procesando de Finity (ACH y Bre-B · Cuenta 2) de los últimos 60 días, de
+  // cualquier cliente, con la misma conciliarFilaFinity del vigilante: cierra
+  // las pagadas y devuelve las rechazadas (idempotente).
+  if (action === 'reconcile_ach' && caller.admin && !caller.servicio && payload?.todos === true) {
+    const cb = await reclamarCandado(db, 'finity_barrido_admin', 60, null, 'finity_barrido_admin')
+    if (cb !== 'ok' && cb !== 'sin_tabla') return json(200, { ok: true, checked: 0, results: [], enCurso: true })
+    const { data: rows } = await db.from('transactions')
+      .select('id, user_id, amount, currency, status, raw_data, created_at')
+      .eq('type', 'dispersion').eq('status', 'Procesando')
+      .neq('currency', 'COP_BREB')
+      .or('raw_data->>proveedor.is.null,raw_data->>proveedor.neq.coinsenda')
+      .not('raw_data->>providerRef', 'is', null)
+      .gte('created_at', new Date(Date.now() - 60 * 86_400_000).toISOString())
+      .order('created_at', { ascending: true }).limit(60)
+    const out: Record<string, unknown>[] = []
+    const inicio = Date.now()
+    for (const tx of (rows ?? []) as any[]) {
+      if (Date.now() - inicio > 100_000) break
+      try { out.push(await conciliarFilaFinity(tx, 'reconcile_ach_admin_todos')) }
+      catch (e) { out.push({ id: tx.id, result: 'error', error: String((e as Error)?.message ?? e).slice(0, 160) }) }
+    }
+    if (out.some(r => r.result === 'completed' || r.result === 'refunded')) {
+      await logAudit(caller.userId ?? null, 'finity.barrido_admin', { revisadas: out.length, cerradas: out.filter(r => r.result === 'completed').map(r => r.id), devueltas: out.filter(r => r.result === 'refunded').map(r => r.id) })
+    }
+    return json(200, { ok: true, checked: out.length, results: out })
+  }
+
   if (action === 'reconcile_ach') {
     // Identidad PROBADA (JWT/admin): sin esto, con la anon key + el UUID de una
     // víctima se podían enumerar sus dispersiones y forzar reembolsos/estados
