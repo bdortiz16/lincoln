@@ -52,6 +52,7 @@ import { traeSecretoDeLaBase } from '../_shared/webhook-auth.ts'
 import { liquidacionDe, COLUMNAS_CIERRE_OTC, type Liquidacion } from '../_shared/liquidacion-lincoin.ts'
 import { modelosDe, diaBogota, rangoDiaBogota, claveDiaria, leerClaveDiaria } from '../_shared/modelo-factura.ts'
 import { mergeRaw } from '../_shared/raw-data.ts'
+import { buscarRestringido, normalizarLista, limpiarDoc, claveDoc, MSG_RESTRINGIDA, type TerceroRestringido } from '../_shared/terceros-restringidos.ts'
 import { igualSeguro } from '../_shared/admin-auth.ts'
 import { TIPOS_MANDANTE, validarDatosPersona, contraparteMandante, documentoCatalogo, customerByItemDe, etiquetaComprobante, msgSinTerceroPorItem, llevaTerceroPorItem, esRechazoDocumentSettings } from './mandante.ts'
 import { estadoSello, avisoSinEnviar, esErrorTimeout, MAX_INTENTOS_TIMEOUT, ESPERA_TIMEOUT_MS, type EstadoSello } from './sello.ts'
@@ -391,8 +392,38 @@ async function resumenDe(userId: string) {
   const { data } = await db.from('comprobantes').select('factura_estado').eq('user_id', userId).limit(5000)
   const filas = (data ?? []) as any[]
   const n = (s: string) => filas.filter(f => f.factura_estado === s).length
-  return { emitidas: n('emitida'), errores: n('error'), pendientes: n('pendiente'), omitidas: n('omitida'), comprobantes: filas.length }
+  return { emitidas: n('emitida'), errores: n('error'), pendientes: n('pendiente'), omitidas: n('omitida'), restringidas: n('restringida'), comprobantes: filas.length }
 }
+
+// ── Terceros restringidos (15 dic) ─────────────────────────────────
+// El contador de la empresa marca terceros a los que no se les emite
+// factura en Siigo. La lista es POR EMPRESA y vive en private_config, como
+// las emisoras: no la lee el navegador de nadie. La lógica de comparar
+// documentos está en _shared/terceros-restringidos.ts.
+const claveRestringidos = (userId: string) => `facturacion_restringidos:${userId}`
+async function leerRestringidos(userId: string): Promise<TerceroRestringido[]> {
+  try {
+    const { data } = await db.from('private_config').select('value').eq('key', claveRestringidos(userId)).maybeSingle()
+    return normalizarLista((data as any)?.value ? JSON.parse(String((data as any).value)) : [])
+  } catch { return [] }
+}
+async function escribirRestringidos(userId: string, lista: TerceroRestringido[]): Promise<string | null> {
+  const { error } = await db.from('private_config').upsert({ key: claveRestringidos(userId), value: JSON.stringify({ terceros: lista }) }, { onConflict: 'key' })
+  return error ? error.message : null
+}
+// ¿El tercero de esta factura está restringido? Se mira el documento del
+// movimiento (beneficiario u ordenante) y, si se pasa, el del cliente al que
+// iría la factura (modelo Comisión: puede ser otro). El cliente por defecto
+// («Consumidor final») no es un tercero y no se compara.
+async function restriccionPara(userId: string, mov: Contraparte | null, otros: unknown[] = []): Promise<TerceroRestringido | null> {
+  const lista = await leerRestringidos(userId)
+  if (!lista.length) return null
+  const docs: unknown[] = [...otros]
+  if (mov && !mov.esDefault) docs.push(`${mov.identification}${mov.check_digit ?? ''}`, mov.identification)
+  return buscarRestringido(lista, docs)
+}
+const detalleRestriccion = (r: TerceroRestringido) => ({ doc: r.doc, nombre: r.nombre, at: new Date().toISOString(), desde: r.at })
+const MSG_YA_RESTRINGIDA = 'Este movimiento quedó restringido (su tercero estaba restringido por el contador al facturar): no se emite factura, aunque luego se haya quitado la restricción.'
 
 // ¿Está llegando el aviso automático? Cada operación que se completa debe
 // tener comprobante (lo crea notify-transaction al recibir el trigger de la
@@ -1351,6 +1382,9 @@ async function emitirSinSello(folio: number, opts: { forzar?: boolean; desdeCola
   // «Facturación automática no activa» y la pantalla seguía ofreciendo
   // emitirlo (MEXITECH → MEXITECH, 2026-10-30). Una ya emitida sigue su
   // camino (se avisa en «Revisar duplicadas»); una anulada queda anulada.
+  // Restringida es definitiva (decisión del 15 dic): ni el reintento ni
+  // «emitir» la mandan a Siigo, aunque ya no esté restringido el tercero.
+  if ((comp as any).factura_estado === 'restringida') return { ok: false, error: MSG_YA_RESTRINGIDA }
   const tipo = String((comp as any).tipo ?? '')
   const esSalida = ['dispersion', 'send', 'pay_sent', 'otc_withdraw'].includes(tipo)
   const vig = await txVigente((comp as any).transaction_id)
@@ -1367,6 +1401,17 @@ async function emitirSinSello(folio: number, opts: { forzar?: boolean; desdeCola
       if (conHistoria) return { ok: false, error: nunca }
       await marcar({ factura_estado: 'omitida', factura_error: nunca })
       return { ok: true, estado: 'omitida', aviso: nunca }
+    }
+    // Tercero restringido por el contador: no va a Siigo y queda en
+    // «Facturas restringidas». Una ya emitida o con historia no se toca.
+    if (!nunca && !yaEmitida) {
+      const r = await restriccionPara(userId, contraparteDe(comp, cfg ?? {}))
+      if (r) {
+        const e = MSG_RESTRINGIDA(r)
+        if (conHistoria) return { ok: false, error: e }
+        await marcar({ factura_estado: 'restringida', factura_error: e, factura_detalle: { ...detD, restriccion: detalleRestriccion(r) } })
+        return { ok: true, estado: 'restringida', aviso: e }
+      }
     }
   }
   // Una factura anulada no se marca "no aplica" por estar pausada la
@@ -2100,6 +2145,7 @@ async function emitirComisionSinSello(userId: string, txId: string, d: DatosComi
   const { data: comp } = await db.from('comprobantes').select('*').eq('folio', c.folio).maybeSingle()
   if (!comp) return { ok: false, error: 'comprobante_no_encontrado' }
   if ((comp as any).factura_estado === 'emitida' && (comp as any).factura_numero) return { ok: false, error: `Este movimiento ya tiene la factura ${(comp as any).factura_numero}.` }
+  if ((comp as any).factura_estado === 'restringida') return { ok: false, error: MSG_YA_RESTRINGIDA }
   // Solo envíos, también al reemplazar una anulada: en el modelo Comisión un
   // depósito no lleva factura (antes un depósito anulado se podía volver a
   // facturar, y aparecía en «Emitir en lote»).
@@ -2169,6 +2215,15 @@ async function emitirComisionSinSello(userId: string, txId: string, d: DatosComi
       if (conHistoria) return { ok: false, error: e }
       await marcar({ factura_estado: 'omitida', factura_error: e })
       return { ok: true, estado: 'omitida', aviso: e }
+    }
+    // Tercero restringido: el del movimiento o el cliente de la factura.
+    const r = await restriccionPara(userId, mov, [identification])
+    if (r) {
+      const er = MSG_RESTRINGIDA(r)
+      const conHistoria = (comp as any).factura_estado === 'anulada' || (Array.isArray(detPrevio.anteriores) && detPrevio.anteriores.length > 0)
+      if (conHistoria) return { ok: false, error: er }
+      await marcar({ factura_estado: 'restringida', factura_error: er, factura_detalle: { ...detPrevio, restriccion: detalleRestriccion(r) } })
+      return { ok: true, estado: 'restringida', aviso: er }
     }
   }
 
@@ -2842,6 +2897,8 @@ async function encolarLote(userId: string, body: any): Promise<any> {
   // La misma empresa no se factura a sí misma: ni como cliente elegido ni
   // como ordenante de un envío.
   const propios = await documentosPropios(userId)
+  // Terceros restringidos por el contador (15 dic): se leen una vez.
+  const restringidosLote = await leerRestringidos(userId)
   if (elegido && propios.has(baseDoc(elegido.identification))) return { ok: false, error: `${elegido.nombre || elegido.identification} es la misma empresa que factura: una empresa no se factura a sí misma. Elige el cliente por cuenta de quien se hizo el pago.` }
   const omitidos: { id: string; motivo: string }[] = []
   let encolados = 0
@@ -2884,6 +2941,16 @@ async function encolarLote(userId: string, body: any): Promise<any> {
       // Con una cuenta de la misma empresa: no se factura en ningún modelo.
       const mov = contraparteDe({ detalle: { raw_data: tx.raw_data ?? {} }, tipo: tx.type }, cfgTx)
       if (esDePropios(mov, propios)) { no(MSG_CUENTA_PROPIA(mov, salida)); continue }
+      if (est === 'restringida') { no(MSG_YA_RESTRINGIDA); continue }
+      {
+        const r = restringidosLote.length ? buscarRestringido(restringidosLote, [...(mov.esDefault ? [] : [`${mov.identification}${mov.check_digit ?? ''}`, mov.identification]), ...(elegido ? [elegido.identification] : [])]) : null
+        if (r) {
+          const e = MSG_RESTRINGIDA(r)
+          const conHistoria = est === 'anulada' || (Array.isArray(det.anteriores) && det.anteriores.length > 0)
+          if (!conHistoria) await db.from('comprobantes').update({ factura_estado: 'restringida', factura_error: e, factura_detalle: { ...det, restriccion: detalleRestriccion(r) } }).eq('folio', comp.folio)
+          no(e); continue
+        }
+      }
       let lote: Record<string, unknown>
       if (esMandato(cfgTx)) {
         const yaFueAnulada = est === 'anulada' || (est === 'error' && Array.isArray(det.anteriores) && det.anteriores.length > 0)
@@ -3127,7 +3194,7 @@ async function buscarClientes(userId: string, q: string, emisora = 'principal'):
 
 // Lo que el contador puede pedir sin que quede en el audit_log de la empresa:
 // solo lee (todo lo demás cambia la facturación o emite ante la DIAN).
-const ACCIONES_DE_LECTURA = new Set(['config_get', 'documento', 'documento_pdf', 'duplicadas', 'comprobantes', 'dian_revisar', 'utilidad', 'ordenantes_get', 'buscar_clientes', 'facturas', 'probar'])
+const ACCIONES_DE_LECTURA = new Set(['config_get', 'documento', 'documento_pdf', 'duplicadas', 'comprobantes', 'dian_revisar', 'utilidad', 'ordenantes_get', 'buscar_clientes', 'facturas', 'probar', 'terceros_restringidos'])
 
 async function esContadorDe(contadorId: string, empresaId: string): Promise<boolean> {
   const [{ data: emp }, { data: yo }] = await Promise.all([
@@ -4117,12 +4184,15 @@ Deno.serve(async (req) => {
     // lee de la fila de la EMPRESA, que solo escribe la función `contador`;
     // lo que cambia algo queda en el audit_log de la empresa con quién fue.
     const empresaPedida = String(body.empresaId ?? '')
+    // Quién llama: el contador (con la empresa aprobada) o la empresa misma.
+    let porContador = false
     if (empresaPedida && empresaPedida !== userId) {
       if (!(await esContadorDe(userId, empresaPedida))) return json({ ok: false, error: 'La empresa no ha aprobado tu acceso.' }, 403)
       if (!ACCIONES_DE_LECTURA.has(accion)) {
         await db.from('audit_log').insert({ user_id: empresaPedida, action: 'facturacion.por_contador', metadata: { contadorId: userId, accion, transactionId: body.transactionId ?? null, folio: body.folio ?? null, n: Array.isArray(body.transactionIds) ? body.transactionIds.length : null, at: new Date().toISOString() } }).then(() => {}, () => {})
       }
       userId = empresaPedida
+      porContador = true
     }
 
     // ── Ponerse al día (la propia cuenta): lo pide la app de la empresa al
@@ -4605,6 +4675,63 @@ Deno.serve(async (req) => {
       const { data: u } = await db.from('users').select('raw_data').eq('id', userId).maybeSingle()
       const l = (u as any)?.raw_data?.ordenantes
       return json({ ok: true, ordenantes: Array.isArray(l) ? l.filter((o: any) => o && o.id && o.doc) : [] })
+    }
+
+    // ── Terceros restringidos (15 dic): a quién NO se le emite factura en
+    //    Siigo. Solo el contador de la empresa los ve y los cambia (decisión
+    //    del 15 dic). La lista es por empresa. Lo que ya quedó restringido
+    //    sigue restringido al quitar la restricción: solo cambia lo nuevo.
+    if (accion === 'terceros_restringidos' || accion === 'tercero_restringir' || accion === 'tercero_quitar_restriccion') {
+      if (!porContador) return json({ ok: false, error: 'Solo el contador de la empresa maneja los terceros restringidos.' }, 403)
+      if (accion !== 'terceros_restringidos') {
+        const doc = limpiarDoc(body.doc)
+        if (claveDoc(doc).length < 5) return json({ ok: false, error: 'Documento del tercero inválido.' }, 400)
+        const lista = await leerRestringidos(userId)
+        const k = claveDoc(doc)
+        const ya = lista.find(r => claveDoc(r.doc) === k) ?? null
+        let nueva = lista
+        if (accion === 'tercero_restringir') {
+          if (ya) return json({ ok: false, error: `${ya.nombre} ya está restringido.` }, 409)
+          const { data: yoU } = await db.from('users').select('full_name, email').eq('id', yo.userId).maybeSingle()
+          nueva = [...lista, { doc, nombre: String(body.nombre ?? '').trim().slice(0, 200) || doc, por: String(yo.userId), porNombre: String((yoU as any)?.full_name || (yoU as any)?.email || '').slice(0, 200), at: new Date().toISOString() }]
+        } else {
+          if (!ya) return json({ ok: false, error: 'Ese tercero no está restringido.' }, 409)
+          nueva = lista.filter(r => claveDoc(r.doc) !== k)
+        }
+        const err = await escribirRestringidos(userId, nueva)
+        if (err) return json({ ok: false, error: `No se pudo guardar: ${err}` }, 500)
+        await db.from('audit_log').insert({ user_id: userId, action: accion === 'tercero_restringir' ? 'facturacion.tercero_restringido' : 'facturacion.tercero_sin_restriccion', metadata: { contadorId: yo.userId, doc, nombre: ya?.nombre ?? String(body.nombre ?? '').slice(0, 200), at: new Date().toISOString() } }).then(() => {}, () => {})
+      }
+      // Los terceros salen de los comprobantes de la empresa: el beneficiario
+      // de un envío o el que paga un depósito. No entra el cliente por
+      // defecto ni las cuentas de la misma empresa (esas nunca se facturan).
+      const restringidos = await leerRestringidos(userId)
+      const propiosT = await documentosPropios(userId)
+      const terceros = new Map<string, { doc: string; nombre: string; movimientos: number; ultimo: string | null }>()
+      const facturas: any[] = []
+      for (let desde = 0; desde < 20000; desde += 1000) {
+        const { data, error } = await db.from('comprobantes')
+          .select('folio, numero, transaction_id, tipo, monto, moneda, contraparte, emitido_at, factura_estado, factura_error, factura_detalle, detalle')
+          .eq('user_id', userId).order('folio', { ascending: false }).range(desde, desde + 999)
+        if (error) return json({ ok: false, error: error.message }, 500)
+        for (const c of (data ?? []) as any[]) {
+          const cp = contraparteDe(c, {})
+          if (c.factura_estado === 'restringida') {
+            const rr = c.factura_detalle?.restriccion ?? {}
+            facturas.push({ folio: c.folio, numero: c.numero, transactionId: c.transaction_id, tipo: c.tipo, monto: c.monto, moneda: c.moneda, fecha: c.emitido_at, tercero: rr.nombre ?? cp.nombre, doc: rr.doc ?? cp.identification, restringidaAt: rr.at ?? null })
+          }
+          if (cp.esDefault || esDePropios(cp, propiosT)) continue
+          const k = claveDoc(cp.identification)
+          if (k.length < 5) continue
+          const t = terceros.get(k)
+          if (t) { t.movimientos++; if (!t.ultimo || String(c.emitido_at) > t.ultimo) t.ultimo = c.emitido_at }
+          else terceros.set(k, { doc: cp.check_digit ? `${cp.identification}-${cp.check_digit}` : cp.identification, nombre: cp.nombre, movimientos: 1, ultimo: c.emitido_at ?? null })
+        }
+        if (!data || data.length < 1000) break
+      }
+      const lista = [...terceros.values()].sort((a, b) => b.movimientos - a.movimientos || a.nombre.localeCompare(b.nombre))
+        .map(t => { const r = buscarRestringido(restringidos, [t.doc]); return { ...t, restringido: !!r } })
+      return json({ ok: true, terceros: lista, restringidos, facturas })
     }
 
     // ── Revisar facturas duplicadas en Siigo (solo lee) y registrar las

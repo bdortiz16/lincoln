@@ -33,6 +33,7 @@ import { EmpresaFacturacion, useFacturacion, useOrdenantesEmpresa } from '../lib
 import { useDatabase } from '../context/DatabaseContext';
 import { descargarXlsx, refCelda, type CeldaX, type Estilo, type Hoja } from '../lib/xlsx';
 import { FacturacionConfig } from './FacturacionConfig';
+import { RestriccionTercerosModal } from './RestriccionTercerosModal';
 import FacturaDestinatarioModal from './FacturaDestinatarioModal';
 import { AccesoContadorModal, type Vinculo as SolicitudContador } from './AccesoContadorModal';
 import { Bolita, FichaEmpresaModal } from './FichaEmpresa';
@@ -1058,6 +1059,7 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
   const [folios, setFolios] = useState<Record<string, { folio: number; numero: string; enviado: boolean; emisoraId?: string | null; moneda?: string | null; factura?: { estado: string | null; numero: string | null; url: string | null; error: string | null; tipo: string | null; at?: string | null; dian?: string | null } }>>({});
   const [foliosEstado, setFoliosEstado] = useState<'cargando' | 'ok' | 'sin_tabla' | 'error'>('cargando');
   const [configAbierta, setConfigAbierta] = useState(false);
+  const [restriccionAbierta, setRestriccionAbierta] = useState(false);
   const [facturacionActiva, setFacturacionActiva] = useState<boolean | null>(null);
   const [reintentando, setReintentando] = useState<number | null>(null);
   const [foliosVersion, setFoliosVersion] = useState(0);
@@ -1632,7 +1634,7 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
     const estadoDoc = (f: { estado: string | null; numero: string | null; tipo: string | null } | undefined) => {
       if (!f?.estado) return '';
       const tipo = f.tipo === 'FV' ? 'Factura' : f.tipo === 'DS' ? 'Doc. soporte' : '';
-      const rot = f.estado === 'emitida' ? 'Emitida' : f.estado === 'anulada' ? 'Anulada' : f.estado === 'omitida' ? 'Omitida' : f.estado === 'pendiente' ? 'Pendiente' : f.estado === 'error' ? 'Error' : f.estado;
+      const rot = f.estado === 'emitida' ? 'Emitida' : f.estado === 'anulada' ? 'Anulada' : f.estado === 'omitida' ? 'Omitida' : f.estado === 'pendiente' ? 'Pendiente' : f.estado === 'error' ? 'Error' : f.estado === 'restringida' ? 'Restringida' : f.estado;
       return [tipo, rot].filter(Boolean).join(' · ');
     };
     const c = (v: any, s: Estilo): CeldaX => ({ v: v === undefined || v === '' ? null : v, s });
@@ -1915,6 +1917,14 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
                 Configuración
               </button>
             )}
+            {/* Solo el contador (15 dic): a qué terceros no se les factura en Siigo. */}
+            {!soloLectura && empresaId && (
+              <button onClick={() => setRestriccionAbierta(true)} title="Terceros a los que no se les emite factura en Siigo"
+                style={{ fontFamily: FONT, fontWeight: 700, fontSize: 13, padding: '10px 16px', borderRadius: 9, cursor: 'pointer', color: C.text, background: 'rgba(255,255,255,0.05)', border: `1px solid ${C.borde}`, display: 'inline-flex', alignItems: 'center', gap: 8 }}
+                className="hover:border-[rgba(255,255,255,0.22)] transition-colors">
+                Restricción de facturas
+              </button>
+            )}
             <button onClick={excel} className="lincoin-btn-white" style={{ fontFamily: FONT, fontWeight: 700, fontSize: 13, padding: '10px 18px', borderRadius: 9, border: 'none', cursor: 'pointer' }}>Descargar Excel</button>
           </div>
         </div>
@@ -1997,6 +2007,10 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
       )}
       {fichaAbierta && esEmpresaPropia && ficha && (
         <FichaEmpresaModal modo="empresa" empresa={{ ...ficha, id: userId }} onCerrar={() => setFichaAbierta(false)} onCambioContador={setSolContador} />
+      )}
+      {restriccionAbierta && !soloLectura && empresaId && (
+        <RestriccionTercerosModal empresaId={empresaId} empresaNombre={ficha?.nombre || 'la empresa'}
+          onCerrar={() => { setRestriccionAbierta(false); setFoliosVersion(v => v + 1); }} />
       )}
       {configAbierta && !soloLectura && <FacturacionConfig nitEmpresa={empresaId ? ficha?.nit ?? null : undefined} onCerrar={() => setConfigAbierta(false)} />}
       {dupAbierto && <DuplicadasModal soloLectura={soloLectura} onCerrar={() => setDupAbierto(false)} onCambio={() => setFoliosVersion(v => v + 1)} />}
@@ -2399,6 +2413,9 @@ export const ContabilidadDashboard: React.FC<Props> = ({ transactions, userId, o
                             )}
                           </span>
                         );
+                        // Tercero restringido por el contador (15 dic): no se
+                        // emite y no se ofrece emitir; el motivo va en el title.
+                        if (fa.estado === 'restringida') return <span style={{ color: AMBAR, fontWeight: 700 }} title={fa.error ?? 'Tercero restringido por el contador: no se emite factura en Siigo.'}>restringida</span>;
                         if (fa.estado === 'error') return (
                           <span className="flex items-center" style={{ gap: 6 }} title={fa.error ?? ''}>
                             <span style={{ color: '#F87171', fontWeight: 700 }}>error</span>
