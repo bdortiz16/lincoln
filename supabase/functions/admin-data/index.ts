@@ -5851,9 +5851,22 @@ Deno.serve(async (req: Request) => {
         // de las dos marcas, el débito se restaba otra vez aparte.
         const ajustesEnReversos = new Set<string>()
         for (const t of filasOps) if (t.type === 'load' && t.reverso && Array.isArray(t.reverso.ajustes)) for (const x of t.reverso.ajustes) if (x?.id != null) ajustesEnReversos.add(String(x.id))
+        // El riel dice el PROVEEDOR de la bolsa (16 dic, el dueño mirando el
+        // Excel: "Cuenta 3", "Cuenta 4" y "ACH" no decían si era Finity,
+        // Coinsenda o Mouv). Esto es solo del panel y del Excel para la
+        // contadora de Lincoin: el cliente y su contador siguen viendo la
+        // cuenta, nunca al aliado. Manda la moneda —el saldo donde entró la
+        // plata es la bolsa de ese proveedor (la misma regla que canalDe en
+        // auditoria.ts)— y solo sin moneda conocida se mira el riel guardado.
+        const RIEL_PROVEEDOR: Record<string, string> = {
+          COP_BREB: 'Mouv · Bre-B', COP_ACH: 'Finity · ACH',
+          COP_C3: 'Coinsenda Jero · Cuenta 3', COP_C4: 'Coinsenda Kaupaloki · Cuenta 4', COP: 'Saldo Lincoin',
+        }
         const rielDe = (t: any) => {
-          const r = String(t.rail ?? t.currency ?? '').toUpperCase()
-          return r === 'COP_ACH' || r === 'ACH' ? 'ACH' : r === 'COP_BREB' || r === 'BREB' ? 'Bre-B' : r === 'COP_C3' ? 'Cuenta 3' : r === 'COP_C4' ? 'Cuenta 4' : r === 'COP' ? 'Saldo Lincoin' : String(t.currency ?? '')
+          const cur = String(t.currency ?? '').toUpperCase()
+          if (RIEL_PROVEEDOR[cur]) return RIEL_PROVEEDOR[cur]
+          const r = String(t.rail ?? '').toUpperCase()
+          return r === 'ACH' ? RIEL_PROVEEDOR.COP_ACH : r === 'BREB' ? RIEL_PROVEEDOR.COP_BREB : String(t.currency ?? '')
         }
         const idsDelPeriodo = new Set<string>()
         for (const t of filasOps) {

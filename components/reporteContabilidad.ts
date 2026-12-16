@@ -59,7 +59,27 @@ const modeloDe = (k: any): 'colombia' | 'exterior' => (k?.modelo === 'exterior' 
 // facturable, vigente, con utilidad registrada y mayor que cero.
 const vaEnDiaria = (d: any) => !!d?.liq && d.liq.facturable && !d.liq.anulado && d.liq.fuente === 'registrada' && n0(d.liq.utilidadCop) > 0;
 const esCop = (moneda: unknown) => /^COP/i.test(String(moneda ?? ''));
-const estadoMov = (s: unknown): 'ok' | 'mal' | 'curso' => {
+// La moneda de un movimiento con la bolsa del proveedor que la respalda (16
+// dic, el dueño: el Excel decía "Cuenta 3", "Cuenta 4" o "ACH" y no si era
+// Finity, Coinsenda o Mouv). Este archivo es del panel y de la contadora de
+// Lincoin; el Excel del cliente (monedaDe, excelMovimientosCliente) no nombra
+// aliados y no se toca. Cada saldo es la bolsa de un proveedor, como en
+// canalDe (admin-data/auditoria.ts): el proveedor guardado en el envío manda
+// sobre la moneda. Empieza por "COP" para que esCop lo siga reconociendo.
+const PROVEEDOR_SALDO: Record<string, string> = { COP_BREB: 'Mouv', COP_ACH: 'Finity', COP_C3: 'Coinsenda Jero', COP_C4: 'Coinsenda Kaupaloki' };
+const monedaAdmin = (t: any): string => {
+  const cur = txt(t?.currency).toUpperCase();
+  const deSaldo = PROVEEDOR_SALDO[cur];
+  if (!deSaldo) return monedaDe(t);
+  const p = txt(t?.proveedor).toLowerCase();
+  const prov = p === 'mouv' ? 'Mouv' : p === 'finity' ? 'Finity' : deSaldo;
+  if (cur === 'COP_C3' || cur === 'COP_C4') {
+    const rail = txt(t?.rail).toUpperCase();
+    return `COP · ${cur === 'COP_C3' ? 'Cuenta 3' : 'Cuenta 4'}${rail === 'BREB' ? ' · Bre-B' : rail === 'ACH' ? ' · ACH' : ''} · ${prov}`;
+  }
+  return `${monedaDe(t)} · ${prov}`;
+};
+const estadoMov =(s: unknown): 'ok' | 'mal' | 'curso' => {
   const t = String(s ?? '');
   if (/^complet/i.test(t)) return 'ok';
   if (/rechaz|fall|cancel|revert|devuel|anul/i.test(t)) return 'mal';
@@ -394,7 +414,7 @@ function hojaCliente(dc: DatosCliente, periodoTxt: string, alertas: string[]): H
   const copPorTipo = new Map<string, number>();
   for (const t of dc.movs) {
     const tipo = TIPOS[txt(t.type)] ?? txt(t.type);
-    const moneda = monedaDe(t);
+    const moneda = monedaAdmin(t);
     const key = `${tipo}|${moneda}`;
     const g = porTipo.get(key) ?? { tipo, moneda, dir: direccionDe(t), n: 0, ok: 0, monto: 0, comision: 0, mal: 0, curso: 0 };
     const e = estadoMov(t.status);
@@ -438,7 +458,7 @@ function hojaCliente(dc: DatosCliente, periodoTxt: string, alertas: string[]): H
 const COLS_MOVS = ['Fecha', 'Tipo', 'Dirección', 'Estado', 'Moneda / riel', 'Monto', 'Comisión', 'Beneficiario / contraparte', 'Documento', 'Banco / método', 'Cuenta / llave', 'Motivo del envío', 'Motivo del rechazo', 'Referencia del proveedor', 'Descripción', 'Id'];
 const ESTILOS_MOVS: Estilo[] = ['fechaHora', 'texto', 'texto', 'texto', 'texto', 'usd', 'usd', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto'];
 const filaMov = (t: any): any[] => [
-  fechaDe(t), TIPOS[txt(t.type)] ?? txt(t.type), direccionDe(t), txt(t.status), monedaDe(t),
+  fechaDe(t), TIPOS[txt(t.type)] ?? txt(t.type), direccionDe(t), txt(t.status), monedaAdmin(t),
   num(t.amount), num(t.feeCop ?? t.fee),
   txt(t.beneficiary ?? t.recipient?.holderName ?? t.recipientName ?? t.counterparty),
   txt(t.documentNumber ?? t.recipient?.documentNumber),

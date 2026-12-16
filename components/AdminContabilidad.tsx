@@ -578,13 +578,25 @@ const VincularAjuste: React.FC<{ fila: any; motivo?: string; fechaDe: (id: strin
   );
 };
 
+// Los filtros de riel en el orden de las cuentas (1 Mouv, 2 Finity, 3 y 4
+// Coinsenda, Saldo Lincoin); lo que no esté en la lista (filas viejas con
+// otra etiqueta) va al final, para que ningún riel se quede sin filtro.
+const ORDEN_RIELES = ['Mouv', 'Finity', 'Coinsenda Jero', 'Coinsenda Kaupaloki', 'Saldo Lincoin'];
+const ordenarRieles = (rs: string[]): string[] => {
+  const pos = (r: string) => { const i = ORDEN_RIELES.findIndex(p => r.startsWith(p)); return i < 0 ? ORDEN_RIELES.length : i; };
+  return [...rs].sort((a, b) => pos(a) - pos(b) || a.localeCompare(b));
+};
+
 const DetalleCliente: React.FC<{ cliente: any; sel: Seleccion; onVolver: () => void; onAviso: (m: string, ok: boolean) => void }> = ({ cliente, sel, onVolver, onAviso }) => {
   const [datos, setDatos] = useState<any | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cargando, setCargando] = useState(false);
   const [filtro, setFiltro] = useState<'todo' | 'cargues' | 'conversiones' | 'ajustes' | 'perdida'>('todo');
-  // Por riel: lo que entró por ACH, por Bre-B o al Saldo Lincoin.
-  const [riel, setRiel] = useState<'todos' | 'ACH' | 'Bre-B' | 'Saldo Lincoin'>('todos');
+  // Por riel: la bolsa del proveedor donde entró (Mouv, Finity, Coinsenda
+  // Jero o Kaupaloki) o el Saldo Lincoin. Las etiquetas salen del servidor
+  // (rielDe en admin-data); antes la lista estaba fija en ACH, Bre-B y Saldo
+  // Lincoin, y la Cuenta 3 y la 4 no tenían filtro.
+  const [riel, setRiel] = useState<string>('todos');
   const [motivos, setMotivos] = useState<Record<string, string>>({});
   // Solo cuenta la última respuesta: si se cambió de período mientras
   // cargaba, la respuesta vieja no pisa la nueva.
@@ -700,8 +712,8 @@ const DetalleCliente: React.FC<{ cliente: any; sel: Seleccion; onVolver: () => v
           <button key={k} onClick={() => setFiltro(k)} className={`text-xs font-bold px-3 py-1.5 rounded-full border ${filtro === k ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>{n}</button>
         ))}
         {rieles.length > 1 && <span className="w-px bg-slate-200 mx-1" />}
-        {rieles.length > 1 && (['todos', ...(['ACH', 'Bre-B', 'Saldo Lincoin'] as const).filter(r => rieles.includes(r))] as const).map(k => (
-          <button key={k} onClick={() => setRiel(k as any)} className={`text-xs font-bold px-3 py-1.5 rounded-full border ${riel === k ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>{k === 'todos' ? 'Todos los rieles' : k}</button>
+        {rieles.length > 1 && ['todos', ...ordenarRieles(rieles)].map(k => (
+          <button key={k} onClick={() => setRiel(k)} className={`text-xs font-bold px-3 py-1.5 rounded-full border ${riel === k ? 'bg-slate-800 text-white border-slate-800' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}`}>{k === 'todos' ? 'Todos los rieles' : k}</button>
         ))}
       </div>
       <div className="bg-white rounded-xl border border-slate-200 overflow-x-auto">
