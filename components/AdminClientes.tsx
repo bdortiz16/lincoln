@@ -5,7 +5,9 @@ import { descargarMovimientosCliente, direccionDe, TIPOS } from './excelMovimien
 import { descargarXlsx } from '../lib/xlsx';
 import { CuentaBrasilCliente, SolicitudesBrasil } from './AdminCuentasBrasil';
 import { useDatabase } from '../context/DatabaseContext';
-import { nombreCuenta, cuentaAchDe } from '../lib/nombreCuenta';
+import { nombreCuenta, cuentaAchDe, esBrebTx } from '../lib/nombreCuenta';
+import { dibujarComprobante, montoComprobante, type CampoComprobante } from '../lib/comprobanteImagen';
+import { tipoDocumentoMostrado } from '../lib/textoCliente';
 import { BanderaPais } from './BanderaPais';
 import { banderaExterior } from '../lib/banderaPais';
 
@@ -828,7 +830,7 @@ export const AdminClientes: React.FC<{
                     {histSel.cargando ? 'Cargando historial…' : 'Descargar Excel'}
                   </button>
                 </div>
-                <Movimientos movs={movsDe(sel.id)} onSondear={sondear} sondeando={sondeando} />
+                <Movimientos movs={movsDe(sel.id)} onSondear={sondear} sondeando={sondeando} emisor={emisorDe(sel)} />
               </>}
               {tab === 'envios' && <EnviosPagos sel={sel} movs={movsDe(sel.id)} cargando={histSel.cargando} completo={histSel.completo} truncado={histSel.truncado} onSondear={sondear} sondeando={sondeando} />}
               {/* El resultado de "Consultar" va en una ventana encima: antes solo se
@@ -1486,7 +1488,8 @@ const tonoMov = (t: any): 'ok' | 'mal' | 'curso' | 'neutro' => {
     : ['Fallido', 'Rechazado'].includes(e) ? 'mal'
     : ['Pendiente', 'Procesando', 'En proceso'].includes(e) ? 'curso' : 'neutro';
 };
-export const Movimientos: React.FC<any> = ({ movs, onSondear, sondeando }) => {
+export const Movimientos: React.FC<any> = ({ movs, onSondear, sondeando, emisor = '' }) => {
+  const [comprobante, setComprobante] = useState<any | null>(null);
   const [tipo, setTipo] = useState<'todos' | 'entradas' | 'salidas' | 'conversiones' | 'otros'>('todos');
   const [estado, setEstado] = useState<'todos' | 'ok' | 'curso' | 'mal'>('todos');
   const [periodo, setPeriodo] = useState<string>('todo');
@@ -1597,6 +1600,9 @@ export const Movimientos: React.FC<any> = ({ movs, onSondear, sondeando }) => {
                       {(sondeando ?? []).includes(String(t.id)) ? 'Consultando…' : 'Consultar'}
                     </button>
                   )}
+                  {String(t.type) === 'dispersion' && (
+                    <button onClick={() => setComprobante(t)} style={{ background: 'transparent', border: `1px solid ${C.b2}`, color: C.sub, borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}>Ver comprobante</button>
+                  )}
                 </div>
               </div>
             </div>
@@ -1604,6 +1610,7 @@ export const Movimientos: React.FC<any> = ({ movs, onSondear, sondeando }) => {
         })}
       </Tarjeta>
       <Paginador />
+      {comprobante && <VerComprobante t={comprobante} emisor={emisor} onCerrar={() => setComprobante(null)} />}
     </div>
   );
 };
@@ -1654,6 +1661,79 @@ const motivoFallo = (t: any): string => {
   const m = c.find(x => typeof x === 'string' && x.trim());
   return m ? String(m).slice(0, 240) : '';
 };
+// ── Comprobante de un envío, como lo ve el cliente ───────────────────────
+// 17 dic: un cliente reenvió el comprobante que descargó cuando el envío
+// estaba en Procesando, y desde el panel no había cómo mostrarle el de hoy.
+// Se arma con los mismos campos y el mismo dibujo (lib/comprobanteImagen)
+// que la app del cliente, con el estado ACTUAL del movimiento. No nombra al
+// proveedor: es lo que se le reenvía al cliente.
+const camposComprobanteEnvio = (t: any, emisor: string): CampoComprobante[] => {
+  const r = t.recipient && typeof t.recipient === 'object' ? t.recipient : {};
+  const benef = String(t.beneficiary ?? r.holderName ?? '').trim();
+  const dest = String(t.account ?? r.key ?? r.accountNumber ?? '').trim();
+  const breb = esBrebTx(t);
+  const docTipo = t.documentType ?? r.documentType ?? r.docType ?? '';
+  const docNum = String(t.documentNumber ?? r.documentNumber ?? r.docNumber ?? '').trim();
+  const doc = docNum ? `${tipoDocumentoMostrado(docTipo, docNum, benef)} ${docNum}`.trim() : '';
+  const tipoLlave = ({ celular: 'Celular', cedula: 'Cédula', correo: 'Correo', alfanumerico: 'Alfanumérica' } as Record<string, string>)[String(r.keyType ?? '').toLowerCase()] ?? '';
+  const dt = t.createdAt ?? t.created_at ? new Date(t.createdAt ?? t.created_at) : null;
+  const fechaTxt = dt ? `${dt.toLocaleDateString('es-CO', { day: '2-digit', month: 'long', year: 'numeric' })} · ${dt.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' })}` : '';
+  const ref = String(t.providerRef ?? t.providerTraceId ?? '').trim();
+  const c: CampoComprobante[] = [{ label: 'Descripción', value: String(t.title || 'Dispersión') }];
+  if (emisor) c.push({ label: 'Emisor', value: emisor });
+  if (benef) c.push({ label: 'Beneficiario', value: benef });
+  if (doc) c.push({ label: 'Documento', value: doc });
+  if (dest) c.push({ label: breb ? `Llave destino${tipoLlave ? ` · ${tipoLlave}` : ''}` : 'Cuenta destino', value: dest });
+  if (!breb && r.accountType) c.push({ label: 'Tipo de cuenta', value: String(r.accountType).charAt(0).toUpperCase() + String(r.accountType).slice(1).toLowerCase() });
+  if (t.bank) c.push({ label: 'Método', value: String(t.bank) });
+  if (fechaTxt) c.push({ label: 'Fecha', value: fechaTxt });
+  if (t.reason) c.push({ label: 'Motivo', value: String(t.reason) });
+  c.push(ref ? { label: 'Referencia de la operación', value: ref } : { label: 'Referencia', value: String(t.id) });
+  return c;
+};
+const rielComprobante = (t: any): string | null => {
+  if (esBrebTx(t)) { const n = Number(t.cuentaBreb) || 1; return n >= 2 ? `Bre-B · ${nombreCuenta(n)}` : 'Bre-B'; }
+  return `ACH · ${nombreCuenta(cuentaAchDe(t))}`;
+};
+const VerComprobante: React.FC<{ t: any; emisor: string; onCerrar: () => void }> = ({ t, emisor, onCerrar }) => {
+  const [url, setUrl] = useState<string | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    let u: string | null = null;
+    try {
+      const canvas = dibujarComprobante({ campos: camposComprobanteEnvio(t, emisor), estado: String(t.status ?? ''), esEntrada: false, riel: rielComprobante(t), montoTexto: montoComprobante(Number(t.amount), String(t.currency ?? ''), false) });
+      canvas.toBlob(b => { if (!b) { setError(true); return; } u = URL.createObjectURL(b); setUrl(u); }, 'image/png');
+    } catch { setError(true); }
+    return () => { if (u) URL.revokeObjectURL(u); };
+  }, [t, emisor]);
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onCerrar(); };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, [onCerrar]);
+  return (
+    <div onClick={onCerrar} role="dialog" aria-modal="true" aria-label="Comprobante"
+      style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.72)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 16 }}>
+      <div onClick={e => e.stopPropagation()} style={{ background: C.elev, border: `1px solid ${C.b1}`, borderRadius: 14, padding: 14, maxWidth: 420, width: '100%', maxHeight: '92vh', display: 'flex', flexDirection: 'column', gap: 10, fontFamily: FONT }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+          <p style={{ margin: 0, fontSize: 13.5, fontWeight: 700, color: C.text }}>Comprobante</p>
+          <button onClick={onCerrar} aria-label="Cerrar" style={{ background: 'transparent', border: `1px solid ${C.b2}`, color: C.sub, borderRadius: 8, padding: '3px 9px', cursor: 'pointer', fontSize: 12 }}>✕</button>
+        </div>
+        <div style={{ overflowY: 'auto', borderRadius: 10, background: '#0C0E0D' }}>
+          {error ? <p style={{ color: C.red, fontSize: 12.5, padding: 16, margin: 0 }}>No se pudo generar el comprobante.</p>
+            : url ? <img src={url} alt="Comprobante Lincoin" style={{ width: '100%', display: 'block' }} />
+            : <p style={{ color: C.sub, fontSize: 12.5, padding: 16, margin: 0 }}>Generando…</p>}
+        </div>
+        <a href={url ?? undefined} download={`Lincoin-comprobante-${t.id}.png`} aria-disabled={!url}
+          className="lincoin-btn-white"
+          style={{ textAlign: 'center', textDecoration: 'none', fontWeight: 700, fontSize: 12.5, padding: '9px 14px', borderRadius: 9, pointerEvents: url ? 'auto' : 'none', opacity: url ? 1 : 0.5 }}>
+          Descargar
+        </a>
+      </div>
+    </div>
+  );
+};
+const emisorDe = (sel: any): string => String(sel?.companyName ?? sel?.company_name ?? sel?.name ?? '').trim();
 const PERIODOS_ENVIO = [['todo', 'Todo'], ['mes', 'Este mes'], ['mes_pasado', 'Mes pasado'], ['90d', '90 días']] as const;
 const enPeriodo = (iso: unknown, p: string) => {
   if (p === 'todo') return true;
@@ -1669,6 +1749,7 @@ const enPeriodo = (iso: unknown, p: string) => {
 };
 
 const EnviosPagos: React.FC<{ sel: any; movs: any[]; cargando: boolean; completo: boolean; truncado?: boolean; onSondear?: (id: string) => void; sondeando?: string[] }> = ({ sel, movs, cargando, completo, truncado, onSondear, sondeando }) => {
+  const [comprobante, setComprobante] = useState<any | null>(null);
   const [periodo, setPeriodo] = useState<string>('todo');
   const [estado, setEstado] = useState<'todos' | 'ok' | 'curso' | 'mal'>('todos');
   const [q, setQ] = useState('');
@@ -1807,11 +1888,15 @@ const EnviosPagos: React.FC<{ sel: any; movs: any[]; cargando: boolean; completo
                       {(sondeando ?? []).includes(String(t.id)) ? 'Consultando…' : 'Consultar'}
                     </button>
                   )}
+                  {String(t.type) === 'dispersion' && (
+                    <button onClick={() => setComprobante(t)} style={{ background: 'transparent', border: `1px solid ${C.b2}`, color: C.sub, borderRadius: 8, padding: '3px 8px', fontSize: 10.5, fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}>Ver comprobante</button>
+                  )}
                 </div>
               </div>
             </div>
           );
         })}
+        {comprobante && <VerComprobante t={comprobante} emisor={emisorDe(sel)} onCerrar={() => setComprobante(null)} />}
         {lista.length > ver && (
           <button onClick={() => setVer(v => v + 100)} style={{ width: '100%', background: 'transparent', border: 'none', borderTop: `1px solid ${C.b1}`, color: C.sub, padding: 12, fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: FONT }}>
             Ver más ({lista.length - ver} restantes)
