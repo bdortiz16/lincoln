@@ -115,6 +115,18 @@ const rechazoDeSchema = (r: RespuestaCoinsenda) => {
   return String(e.code ?? e.error_code ?? '') === 'remotequeryguard_7' || /does not match the method/i.test(String(e.message ?? e.error ?? ''))
 }
 
+// 465 remotequeryguard_3 "Filter where is not allowed" (17 dic): Coinsenda
+// dejó de aceptar `where` (y claves sueltas como filter[id]) en las listas.
+// Lo rechaza el guardia antes de leer nada. Cada rechazo cuenta para su
+// bloqueo por exceso de solicitudes fallidas (remotequeryguard_9), así que
+// después del primero la cuenta deja de mandar `where` (filtroSinWhere).
+export const filtroNoPermitido = (r: RespuestaCoinsenda) => {
+  if (r.status !== 465) return false
+  const e = r.data?.error && typeof r.data.error === 'object' ? r.data.error : (r.data ?? {})
+  return String(e.code ?? e.error_code ?? '') === 'remotequeryguard_3' || /filter .*not allowed/i.test(String(e.message ?? e.error ?? ''))
+}
+const filtroSinWhere = new Set<number>()
+
 // deno-lint-ignore no-explicit-any
 export async function configCoinsenda(db: any, cuenta: CuentaCoinsenda): Promise<ConfigCoinsenda> {
   const { data } = await db.from('private_config').select('value').eq('key', claveConfig(cuenta)).maybeSingle()
@@ -388,7 +400,11 @@ const sinTildes = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLo
  *  Ahora manda el disponible; la predeterminada y el tipo solo desempatan. */
 export async function billeteraCop(cli: ClienteCoinsenda): Promise<{ id: string; disponible: number; tipo: string; nombre: string } | { error: string }> {
   const uid = await cli.userId()
-  const r = await cli.pedir('account', 'GET', '/users/{id}/accounts', { filter: { id: uid } })
+  // Sin filtro (17 dic): la ruta ya es la del usuario, y el filter[id] que
+  // iba aquí Coinsenda lo empezó a rechazar (remotequeryguard_3) y cortó
+  // todos los envíos de la Cuenta 4 desde las 3:48 p. m.
+  void uid
+  const r = await cli.pedir('account', 'GET', '/users/{id}/accounts')
   if (!exitoso(r)) return { error: describirFallo(r, 'leer las billeteras') }
   const cands = listaDe(r).filter(b => esCopC(b) && String(b?.type ?? '') !== 'card_mirror' && b?.enabled !== false && b?.visible !== false && b?.id)
   const disp = (b: any) => { const n = numero(b?.available); return Number.isFinite(n) ? n : -1 }
@@ -466,8 +482,14 @@ async function destinosInscritos(cli: ClienteCoinsenda): Promise<any[] | { error
   const todos: any[] = []
   let ultimo: string | null = null
   for (let pagina = 0; pagina < 10; pagina++) {
-    const filtro: Record<string, unknown> = { order: 'id ASC', limit: 200, ...(ultimo ? { where: { id: { gt: ultimo } } } : {}) }
-    const r = await cli.pedir('withdraw', 'GET', '/users/{id}/withdrawAccounts', { filter: filtro })
+    // Con `where` bloqueado (17 dic) se pagina con skip.
+    const conWhere = !filtroSinWhere.has(cli.cuenta)
+    const filtro: Record<string, unknown> = { order: 'id ASC', limit: 200, ...(pagina ? (conWhere && ultimo ? { where: { id: { gt: ultimo } } } : { skip: pagina * 200 }) : {}) }
+    let r = await cli.pedir('withdraw', 'GET', '/users/{id}/withdrawAccounts', { filter: filtro })
+    if (pagina && conWhere && filtroNoPermitido(r)) {
+      filtroSinWhere.add(cli.cuenta)
+      r = await cli.pedir('withdraw', 'GET', '/users/{id}/withdrawAccounts', { filter: { order: 'id ASC', limit: 200, skip: pagina * 200 } })
+    }
     if (!exitoso(r)) return { error: describirFallo(r, 'leer las cuentas destino') }
     const l = listaDe(r)
     todos.push(...l)
@@ -655,7 +677,25 @@ export async function confirmarRetiro(cli: ClienteCoinsenda, id: string): Promis
 
 /** Un retiro por id: su estado actual. */
 export async function leerRetiro(cli: ClienteCoinsenda, id: string): Promise<{ ok: true; existe: boolean; estado?: string; crudo?: any } | { ok: false; error: string }> {
-  const r = await cli.pedir('withdraw', 'GET', '/users/{id}/withdraws', { filter: { where: { id }, limit: 1 } })
+  let r = filtroSinWhere.has(cli.cuenta) ? null : await cli.pedir('withdraw', 'GET', '/users/{id}/withdraws', { filter: { where: { id }, limit: 1 } })
+  if (!r || filtroNoPermitido(r)) {
+    // Sin `where` (17 dic): se leen los retiros más nuevos primero y se busca
+    // el id. Los ids de Coinsenda son ObjectId (24 hex, crecen con el
+    // tiempo): al pasar a ids más viejos que el buscado, no está más abajo.
+    filtroSinWhere.add(cli.cuenta)
+    const objetivo = String(id).toLowerCase()
+    for (let pagina = 0; pagina < 5; pagina++) {
+      r = await cli.pedir('withdraw', 'GET', '/users/{id}/withdraws', { filter: { order: 'id DESC', limit: 100, ...(pagina ? { skip: pagina * 100 } : {}) } })
+      if (!exitoso(r)) return { ok: false, error: describirFallo(r, 'leer el retiro') }
+      const l = listaDe(r)
+      const w = l.find((x: any) => String(x?.id ?? '') === String(id))
+      if (w) return { ok: true, existe: true, estado: String(w.state ?? '').toLowerCase(), crudo: w }
+      const masViejo = String(l[l.length - 1]?.id ?? '').toLowerCase()
+      if (l.length < 100 || (masViejo.length === 24 && objetivo.length === 24 && masViejo < objetivo)) return { ok: true, existe: false }
+    }
+    // Más de 500 retiros más nuevos: no se da por inexistente, se reintenta luego.
+    return { ok: false, error: 'No se encontró el retiro entre los 500 más recientes.' }
+  }
   if (!exitoso(r)) return { ok: false, error: describirFallo(r, 'leer el retiro') }
   // Se toma el retiro con ESE id, no el primero de la lista. Si Coinsenda
   // ignora el filtro (ya pasó con otros filtros, ver destinosInscritos),

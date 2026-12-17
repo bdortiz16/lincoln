@@ -8368,7 +8368,8 @@ Deno.serve(async (req: Request) => {
         }
         const perfil = await cli.pedir('transaction', 'GET', '/users/{id}/profile')
         pasos.push(exitoso(perfil) ? { paso: 'Perfil', ok: true } : { paso: 'Perfil', ok: false, detalle: describirFallo(perfil, 'leer el perfil') })
-        const cuentas = await cli.pedir('account', 'GET', '/users/{id}/accounts', { filter: { id: uid } })
+        // Sin filtro (17 dic): Coinsenda rechaza filter[id] (remotequeryguard_3).
+        const cuentas = await cli.pedir('account', 'GET', '/users/{id}/accounts')
         pasos.push(exitoso(cuentas) ? { paso: 'Billeteras', ok: true } : { paso: 'Billeteras', ok: false, detalle: describirFallo(cuentas, 'leer las billeteras') })
         // Sin filtrar por enabled/visible: con ese filtro la cuenta devolvió 44
         // medios y ninguno en COP. Se leen todos y la pantalla muestra si cada
