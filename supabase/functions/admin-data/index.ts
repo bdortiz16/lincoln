@@ -6894,7 +6894,12 @@ Deno.serve(async (req: Request) => {
         const { data: previo } = await db.from('system_config').select('value').eq('key', 'otc_recaudo').maybeSingle()
         let antes: any = null
         try { antes = previo?.value ? JSON.parse(String(previo.value)) : null } catch { antes = null }
+        // 18 dic: el interruptor de todo el bloque (otc-mesa recaudoConfig).
+        // Apagado conserva la wallet y lo demás; solo deja de actuar. Un panel
+        // viejo que no lo manda no lo apaga.
+        const activo = body.activo !== false
         const nuevo = {
+          activo,
           wallet: wallet || null, cerrarSinSaldo: body.cerrarSinSaldo === true,
           descuentoUsd: Math.round(descuentoUsd * 100) / 100, pagoAutomatico, canalPago,
           actualizadoAt: new Date().toISOString(), actualizadoPor: auth.userId ?? null,

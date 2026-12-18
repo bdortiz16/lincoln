@@ -798,26 +798,42 @@ async function firmarAdjuntos(msgs: any[]): Promise<any[]> {
 const FINITY_SIN_SALDO = false
 const MSG_SIN_SALDO_OFF = 'El cierre sin saldo de Finity está deshabilitado.'
 const RECAUDO_KEY = 'otc_recaudo'
+// 18 dic, el dueño: "¿cómo apago recaudo y cierre automático?". No había un
+// apagado: solo borrar la wallet (y perderla) o desmarcar el pago automático
+// (y el cliente seguía viendo la wallet). `activo` apaga todo el bloque sin
+// borrar nada: apagado, `wallet` sale null —el cliente no ve la wallet de
+// recaudo, no se lee la red y nada se paga solo; la mesa trabaja como antes
+// del 11 dic— y `walletGuardada` conserva la dirección para el panel. Todo
+// lo que actúa lee `wallet`, nunca `walletGuardada`. Una configuración vieja
+// sin el campo cuenta como encendida (así estaba).
 type RecaudoCfg = {
   wallet: string | null; cerrarSinSaldo: boolean; descuentoUsd: number
   pagoAutomatico: boolean; canalPago: string
   // false = el panel muestra la casilla apagada y sin los botones de Finity.
   finitySinSaldo: boolean
+  activo: boolean; walletGuardada: string | null
 }
-const RECAUDO_DEFAULT: RecaudoCfg = { wallet: null, cerrarSinSaldo: false, descuentoUsd: 5, pagoAutomatico: false, canalPago: 'COP_ACH', finitySinSaldo: FINITY_SIN_SALDO }
+const RECAUDO_DEFAULT: RecaudoCfg = { wallet: null, cerrarSinSaldo: false, descuentoUsd: 5, pagoAutomatico: false, canalPago: 'COP_ACH', finitySinSaldo: FINITY_SIN_SALDO, activo: true, walletGuardada: null }
 async function recaudoConfig(): Promise<RecaudoCfg> {
   try {
     const { data } = await db.from('system_config').select('value').eq('key', RECAUDO_KEY).maybeSingle()
     const v = data?.value ? JSON.parse(String(data.value)) : {}
     const d = Number(v?.descuentoUsd)
+    const walletGuardada = esDireccionTron(v?.wallet) ? String(v.wallet).trim() : null
+    const activo = v?.activo !== false
     return {
-      wallet: esDireccionTron(v?.wallet) ? String(v.wallet).trim() : null,
-      // Guardada en true no vale si está deshabilitada en el código.
-      cerrarSinSaldo: FINITY_SIN_SALDO && v?.cerrarSinSaldo === true,
+      wallet: activo ? walletGuardada : null,
+      // Guardada en true no vale si está deshabilitada en el código, ni con
+      // el bloque apagado.
+      cerrarSinSaldo: FINITY_SIN_SALDO && activo && v?.cerrarSinSaldo === true,
       descuentoUsd: Number.isFinite(d) && d >= 0 && d <= 100 ? d : RECAUDO_DEFAULT.descuentoUsd,
+      // Lo guardado, para que el panel lo muestre igual al volver a prender.
+      // Sin `wallet` (apagado) nada se paga solo: vigilarDepositos y
+      // revisar_deposito exigen las dos.
       pagoAutomatico: v?.pagoAutomatico === true,
       canalPago: (CANALES_MESA as readonly string[]).includes(String(v?.canalPago)) ? String(v.canalPago) : RECAUDO_DEFAULT.canalPago,
       finitySinSaldo: FINITY_SIN_SALDO,
+      activo, walletGuardada,
     }
   } catch { return { ...RECAUDO_DEFAULT } }
 }
@@ -2071,7 +2087,7 @@ Deno.serve(async (req) => {
       const r = await cargarCierre(String(payload.id ?? ''), caller)
       if (!r.ok) return json(404, { ok: false, error: r.motivo })
       const cfg = await recaudoConfig()
-      if (!cfg.wallet) return json(409, { ok: false, error: 'sin_recaudo', message: 'Configura la wallet de recaudo en Mesa OTC.' })
+      if (!cfg.wallet) return json(409, { ok: false, error: 'sin_recaudo', message: cfg.activo ? 'Configura la wallet de recaudo en Mesa OTC.' : 'El recaudo y cierre automático está apagado en Mesa OTC.' })
       if (!origenTron(r.cierre)) return json(409, { ok: false, error: 'no_tron', message: 'Este cierre no viene de una wallet TRON verificada: se revisa a mano.' })
       if (!cfg.pagoAutomatico) return json(409, { ok: false, error: 'pago_apagado', message: 'El pago automático está apagado en Mesa OTC.' })
       const res = await vigilarDepositos(r.cierre.id)
