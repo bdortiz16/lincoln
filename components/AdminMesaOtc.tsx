@@ -21,7 +21,10 @@ import { AdminOtcSection } from './AdminOtcSection';
 // ACCIONES_CON_CODIGO): es cambiar a dónde va la plata. Solo el dueño.
 // ─────────────────────────────────────────────
 
-type Recaudo = { wallet: string | null; cerrarSinSaldo: boolean; descuentoUsd: number; pagoAutomatico: boolean; canalPago: string };
+// finitySinSaldo: si el servidor tiene habilitada la API de cierre sin saldo
+// de Finity (otc-mesa FINITY_SIN_SALDO). Deshabilitada desde el 18 dic: la
+// casilla y el descuento quedan apagados y se dice por qué.
+type Recaudo = { wallet: string | null; cerrarSinSaldo: boolean; descuentoUsd: number; pagoAutomatico: boolean; canalPago: string; finitySinSaldo?: boolean };
 
 const CANALES: { id: string; nombre: string }[] = [
   { id: 'COP_ACH', nombre: 'Finity · Cuenta 2' },
@@ -88,6 +91,8 @@ export const RecaudoMesa: React.FC<{ puedeEditar: boolean }> = ({ puedeEditar })
   };
 
   const ejemplo = Number.isFinite(d) ? (50000 - d).toLocaleString('es-CO', { maximumFractionDigits: 2 }) : '—';
+  // Solo si el servidor dice que está habilitada: sin el dato, apagada.
+  const sinSaldo = f.finitySinSaldo === true;
 
   return (
     <div className="bg-white rounded-xl border border-slate-200 p-4 space-y-3">
@@ -117,7 +122,8 @@ export const RecaudoMesa: React.FC<{ puedeEditar: boolean }> = ({ puedeEditar })
         </label>
         <label>
           <span className="block text-[10.5px] font-bold uppercase tracking-wider text-slate-500 mb-1">Descuento USD</span>
-          <input value={descuento} disabled={!puedeEditar} onChange={e => setDescuento(e.target.value)} inputMode="decimal"
+          <input value={descuento} disabled={!puedeEditar || !sinSaldo} onChange={e => setDescuento(e.target.value)} inputMode="decimal"
+            title={sinSaldo ? undefined : 'Solo aplica a la orden sin saldo de Finity, que está deshabilitada.'}
             className={`w-full rounded-lg border px-2.5 py-1.5 text-sm ${descuentoMal ? 'border-red-400' : 'border-slate-200'}`} />
         </label>
         <label>
@@ -131,9 +137,11 @@ export const RecaudoMesa: React.FC<{ puedeEditar: boolean }> = ({ puedeEditar })
       {walletMal && <p className="text-xs text-red-600">La wallet tiene que ser TRON: empieza por T y tiene 34 caracteres.</p>}
 
       <div className="flex items-center gap-2 flex-wrap">
-        <Casilla on={f.cerrarSinSaldo} deshabilitada={!puedeEditar} onChange={v => setF({ ...f, cerrarSinSaldo: v })}
-          titulo="Cerrar en Finity sin saldo"
-          detalle={`Al fijar la tasa del cliente se bloquea la de Finity con una orden sin saldo por el monto menos el descuento (50.000 → ${ejemplo}).`} />
+        <Casilla on={sinSaldo && f.cerrarSinSaldo} deshabilitada={!puedeEditar || !sinSaldo} onChange={v => setF({ ...f, cerrarSinSaldo: v })}
+          titulo={sinSaldo ? 'Cerrar en Finity sin saldo' : 'Cerrar en Finity sin saldo · deshabilitado'}
+          detalle={sinSaldo
+            ? `Al fijar la tasa del cliente se bloquea la de Finity con una orden sin saldo por el monto menos el descuento (50.000 → ${ejemplo}).`
+            : 'La API de cierre sin saldo de Finity está deshabilitada en el servidor: no se crean ni se confirman órdenes.'} />
         <Casilla on={f.pagoAutomatico} deshabilitada={!puedeEditar || !wallet || walletMal} onChange={v => setF({ ...f, pagoAutomatico: v })}
           titulo="Pagar al llegar el depósito"
           detalle="Cada minuto se lee la red TRON: con el envío confirmado desde la wallet verificada del cliente, por lo acordado o más, el cierre se completa solo." />
@@ -146,7 +154,10 @@ export const RecaudoMesa: React.FC<{ puedeEditar: boolean }> = ({ puedeEditar })
       </div>
       {msg && <p className={`text-xs font-semibold ${msg.ok ? 'text-emerald-600' : 'text-red-600'}`}>{msg.t}</p>}
       <p className="text-[11px] text-slate-500 leading-relaxed">
-        Orden en Finity: monto del cierre − descuento ({`50.000 → ${ejemplo}`}). Se paga solo el envío confirmado en TRON desde la wallet verificada, por lo acordado o más;
+        {sinSaldo
+          ? <>Orden en Finity: monto del cierre − descuento ({`50.000 → ${ejemplo}`}). </>
+          : <>Cierre sin saldo en Finity deshabilitado: no se crean ni se confirman órdenes, y la tasa de venta de cada cierre la registra la mesa. Las órdenes que Finity aún tenga abiertas se ven en «Órdenes en Finity» y se confirman en el portal de Finity. </>}
+        Se paga solo el envío confirmado en TRON desde la wallet verificada, por lo acordado o más;
         menos, otra wallet, fuera de plazo, Ethereum o BNB quedan para la mesa. Guardar pide el código de la app.
       </p>
 

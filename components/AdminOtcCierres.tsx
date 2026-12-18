@@ -811,7 +811,10 @@ const AvisosTelefono: React.FC = () => {
 // Lo que el pago automático vio en la red TRON y la orden sin saldo con que
 // se bloqueó la tasa en Finity. Con botones para no esperar la vuelta del
 // minuto: revisar la red ahora y confirmar la orden en Finity.
-const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierre, onCambio }) => {
+// 18 dic: con el cierre sin saldo de Finity deshabilitado (finitySinSaldo
+// false) no se ofrece crear ni confirmar órdenes, ni se marca «Sin orden»
+// como si faltara algo; una orden vieja se sigue mostrando tal como quedó.
+const RecaudoDetalle: React.FC<{ cierre: any; finitySinSaldo: boolean; onCambio: () => void }> = ({ cierre, finitySinSaldo, onCambio }) => {
     const [ocupado, setOcupado] = useState<null | 'red' | 'finity' | 'orden'>(null);
     const [msg, setMsg] = useState<string | null>(null);
     // Crear la orden pide un segundo toque: convierte USDT de Lincoin en Finity.
@@ -852,7 +855,7 @@ const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierr
     // Solo cierres recientes: uno viejo pudo convertirse por otro lado, y
     // crearle una orden ahora convertiría USDT dos veces.
     const reciente = Date.now() - new Date(cierre.created_at ?? 0).getTime() < 7 * 86_400_000;
-    const sinOrden = reciente && !f?.ordenId && ['esperando_pago', 'pagada', 'completada'].includes(String(cierre.status));
+    const sinOrden = finitySinSaldo && reciente && !f?.ordenId && ['esperando_pago', 'pagada', 'completada'].includes(String(cierre.status));
     const ESTADO_FIN: Record<string, { t: string; c: string }> = {
         PENDING_FUNDS: { t: 'Tasa bloqueada · esperando los USDT', c: '#FBBF24' },
         SUCCESS: { t: 'Convertida', c: VERDE },
@@ -876,7 +879,9 @@ const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierr
                 ) : (
                     <Fila icon={Clock} label="Depósito" valor={vivo ? 'Todavía no aparece en la red' : '—'} />
                 )}
-                {!f && reciente && <Fila icon={Lock} label="Finity" valor={<span style={{ color: '#FBBF24', fontWeight: 700 }}>Sin orden en Finity</span>} />}
+                {!f && reciente && (finitySinSaldo
+                    ? <Fila icon={Lock} label="Finity" valor={<span style={{ color: '#FBBF24', fontWeight: 700 }}>Sin orden en Finity</span>} />
+                    : <Fila icon={Lock} label="Finity" valor={<span style={{ color: TXT2 }}>Cierre sin saldo deshabilitado · la tasa de venta la registra la mesa</span>} />)}
                 {f && ef && (
                     <>
                         <Fila icon={Lock} label="Finity" valor={<span style={{ color: ef.c, fontWeight: 800 }}>{ef.t}</span>} />
@@ -901,7 +906,7 @@ const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierr
                                 : cierre.status === 'completada' ? 'Crear y confirmar orden en Finity' : 'Crear orden en Finity'}
                         </button>
                     )}
-                    {f?.ordenId && f.estado !== 'SUCCESS' && (
+                    {finitySinSaldo && f?.ordenId && f.estado !== 'SUCCESS' && (
                         <button onClick={confirmar} disabled={!!ocupado}
                             style={{ padding: '6px 11px', borderRadius: 8, fontSize: 11.5, fontWeight: 700, color: TXT, background: 'rgba(255,255,255,0.05)', border: `1px solid ${BORDE2}`, opacity: ocupado ? 0.5 : 1 }}>
                             {ocupado === 'finity' ? 'Confirmando…' : 'Confirmar en Finity'}
@@ -917,6 +922,9 @@ const RecaudoDetalle: React.FC<{ cierre: any; onCambio: () => void }> = ({ cierr
 const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => void }> = ({ id, onClose, onCambio }) => {
     const [cierre, setCierre] = useState<any>(null);
     const [cliente, setCliente] = useState<any>(null);
+    // Si el servidor tiene habilitado el cierre sin saldo de Finity (18 dic:
+    // deshabilitado). Sin el dato, apagado: no se ofrecen sus botones.
+    const [finitySinSaldo, setFinitySinSaldo] = useState(false);
     const [msgs, setMsgs]     = useState<any[]>([]);
     const [texto, setTexto]   = useState('');
     const [cargando, setCargando] = useState(true);
@@ -962,6 +970,7 @@ const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => v
         const r = await callMesa('detalle', { id });
         if (r?.ok) {
             setCierre(r.cierre); setCliente(r.cliente ?? null); setMsgs(r.mensajes ?? []);
+            setFinitySinSaldo(r.finitySinSaldo === true);
             setCanal(prev => prev || (CANALES.some(x => x.v === r.cierre?.payout?.wallet) ? String(r.cierre.payout.wallet) : ''));
             setNotas(prev => (prev === '' ? (r.cierre?.notas_internas ?? '') : prev));
             // La tasa VIGENTE (la fija, si ya la hay), escrita como se escribe
@@ -1322,7 +1331,7 @@ const DetalleMesa: React.FC<{ id: string; onClose: () => void; onCambio: () => v
                             si el envío ya llegó, desde qué transacción, y si la
                             tasa quedó bloqueada en Finity y se confirmó. */}
                         {cierre.side === 'vende_usdt' && (cierre.payout?.finity || cierre.payout?.deposito || cierre.payout?.depositoParcial || cierre.payout?.depositoTardio || cierre.payout?.origen?.coin === 'TRX') && (
-                            <RecaudoDetalle cierre={cierre} onCambio={() => { cargar(); onCambio(); }} />
+                            <RecaudoDetalle cierre={cierre} finitySinSaldo={finitySinSaldo} onCambio={() => { cargar(); onCambio(); }} />
                         )}
 
                         <div style={{ borderTop: `1px solid ${BORDE}`, paddingTop: 16 }}>

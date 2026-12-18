@@ -785,12 +785,26 @@ async function firmarAdjuntos(msgs: any[]): Promise<any[]> {
 // (panel → Mesa OTC, solo el dueño y con código 2FA, en admin-data) la mesa
 // funciona como antes. Solo TRON se verifica en la red; un cierre desde
 // Ethereum o BNB Chain lo sigue completando la mesa a mano.
+//
+// 18 dic, el dueño: "deshabilitar la api de cierre sin saldo de Finity".
+// Queda apagada en el código, no solo con la casilla de Mesa OTC (que podía
+// estar prendida y que el botón «Crear y confirmar orden en Finity» saltaba):
+// ningún camino crea órdenes sin saldo ni las confirma, tampoco los
+// reintentos de cada minuto. La wallet de recaudo, la verificación en TRON y
+// el pago automático siguen igual: sin orden en Finity, la tasa de venta la
+// registra la mesa, como antes. Listar las órdenes que Finity aún tenga
+// abiertas sí se puede. Volver a prenderla: true aquí y en finity-proxy
+// (SIN_SALDO_HABILITADO), y desplegar las dos.
+const FINITY_SIN_SALDO = false
+const MSG_SIN_SALDO_OFF = 'El cierre sin saldo de Finity está deshabilitado.'
 const RECAUDO_KEY = 'otc_recaudo'
 type RecaudoCfg = {
   wallet: string | null; cerrarSinSaldo: boolean; descuentoUsd: number
   pagoAutomatico: boolean; canalPago: string
+  // false = el panel muestra la casilla apagada y sin los botones de Finity.
+  finitySinSaldo: boolean
 }
-const RECAUDO_DEFAULT: RecaudoCfg = { wallet: null, cerrarSinSaldo: false, descuentoUsd: 5, pagoAutomatico: false, canalPago: 'COP_ACH' }
+const RECAUDO_DEFAULT: RecaudoCfg = { wallet: null, cerrarSinSaldo: false, descuentoUsd: 5, pagoAutomatico: false, canalPago: 'COP_ACH', finitySinSaldo: FINITY_SIN_SALDO }
 async function recaudoConfig(): Promise<RecaudoCfg> {
   try {
     const { data } = await db.from('system_config').select('value').eq('key', RECAUDO_KEY).maybeSingle()
@@ -798,10 +812,12 @@ async function recaudoConfig(): Promise<RecaudoCfg> {
     const d = Number(v?.descuentoUsd)
     return {
       wallet: esDireccionTron(v?.wallet) ? String(v.wallet).trim() : null,
-      cerrarSinSaldo: v?.cerrarSinSaldo === true,
+      // Guardada en true no vale si está deshabilitada en el código.
+      cerrarSinSaldo: FINITY_SIN_SALDO && v?.cerrarSinSaldo === true,
       descuentoUsd: Number.isFinite(d) && d >= 0 && d <= 100 ? d : RECAUDO_DEFAULT.descuentoUsd,
       pagoAutomatico: v?.pagoAutomatico === true,
       canalPago: (CANALES_MESA as readonly string[]).includes(String(v?.canalPago)) ? String(v.canalPago) : RECAUDO_DEFAULT.canalPago,
+      finitySinSaldo: FINITY_SIN_SALDO,
     }
   } catch { return { ...RECAUDO_DEFAULT } }
 }
@@ -869,6 +885,7 @@ function tasaDeOrdenFinity(c: any): number | null {
 // ya haya una. `completado`: la mesa la crea a mano para un cierre ya pagado
 // que quedó sin orden (finity_crear_orden).
 async function bloquearTasaFinity(cierreId: string, opts: { reemplazar?: boolean; completado?: boolean } = {}): Promise<{ ok: boolean; motivo?: string }> {
+  if (!FINITY_SIN_SALDO) return { ok: false, motivo: MSG_SIN_SALDO_OFF }
   const cfg = await recaudoConfig()
   if (!cfg.cerrarSinSaldo && !opts.completado) return { ok: false, motivo: 'El cierre sin saldo en Finity está apagado en Mesa OTC.' }
   const llave = `otc-finity:${cierreId}`
@@ -924,6 +941,7 @@ async function bloquearTasaFinity(cierreId: string, opts: { reemplazar?: boolean
 // 4. Confirmar la orden de Finity. 400 = Finity todavía no ve los USDT: no es
 // un error, se reintenta en la próxima vuelta. Idempotente del lado de Finity.
 async function confirmarFinity(cierreId: string): Promise<{ ok: boolean; estado: string; mensaje: string }> {
+  if (!FINITY_SIN_SALDO) return { ok: false, estado: 'deshabilitado', mensaje: MSG_SIN_SALDO_OFF }
   const { data: c } = await db.from('otc_closes').select('*').eq('id', cierreId).maybeSingle()
   const cierre = c as any
   const f = cierre?.payout?.finity
@@ -1093,7 +1111,8 @@ async function vigilarDepositos(soloId?: string): Promise<{ revisados: number; p
 
   // Las órdenes de Finity de cierres ya pagados que siguen sin confirmar
   // (pagados a mano o en una vuelta en que Finity no veía el saldo).
-  if (!soloId) {
+  // Deshabilitada (FINITY_SIN_SALDO), no se reintenta nada.
+  if (!soloId && FINITY_SIN_SALDO) {
     const { data: pend } = await db.from('otc_closes').select('id')
       .eq('status', 'completada').eq('payout->finity->>estado', 'PENDING_FUNDS')
       .gte('completada_at', new Date(Date.now() - 7 * 86_400_000).toISOString()).limit(20)
@@ -1570,6 +1589,8 @@ Deno.serve(async (req) => {
         mensajes: msgs,
         cliente,
         recaudo,
+        // Solo para la mesa: si se muestran los botones de la orden sin saldo.
+        ...(caller.admin ? { finitySinSaldo: FINITY_SIN_SALDO } : {}),
       })
     }
 

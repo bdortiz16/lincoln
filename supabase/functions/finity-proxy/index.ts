@@ -2010,6 +2010,18 @@ Deno.serve(async (req) => {
     // La orden no se cancela nunca: pasados 60 min la tasa se va castigando
     // (−0,15 % a los 60, −0,20 % a los 75…), por eso se confirma apenas hay
     // fondos. Solo con la llave de servicio (la pide otc-mesa).
+    //
+    // 18 dic, el dueño: "deshabilitar la api de cierre sin saldo de Finity".
+    // Crear y confirmar quedan cerrados aquí también, no solo en otc-mesa
+    // (FINITY_SIN_SALDO), para que ningún otro camino abra una orden ni la
+    // convierta. Listar sigue: deja ver las órdenes que Finity aún tenga
+    // abiertas. Volver a prenderla: SIN_SALDO_HABILITADO = true aquí y en
+    // otc-mesa, y desplegar las dos.
+    const SIN_SALDO_HABILITADO = false
+    if (!SIN_SALDO_HABILITADO && (action === 'pending_crear' || action === 'pending_confirmar')) {
+      await logAudit(caller.userId!, 'finity.pending_funds.deshabilitado', { action, ref: payload.ref ?? null })
+      return json(200, { ok: false, status: 410, data: { message: 'El cierre sin saldo de Finity está deshabilitado.' } })
+    }
     if (action === 'pending_crear') {
       const amount = Number(payload.amount)
       if (!(amount > 0) || !Number.isFinite(amount)) return json(400, { error: 'monto_invalido' })
