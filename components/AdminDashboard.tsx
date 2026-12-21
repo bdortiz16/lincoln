@@ -5772,21 +5772,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
       if (c.startsWith('USD')) return 'USDT';
       return c || '—';
     };
-    // Los envíos por Coinsenda dicen su cuenta: "ACH · Cuenta 4" y no solo
-    // "COP_C4" o "ACH", que no dejaba saber de qué bolsa salió.
+    // Por qué canal salió cada envío: riel, cuenta y proveedor ("ACH · Cuenta
+    // 2 · Finity"). 21 dic, el dueño en Fallos: "coloca en qué canal es cada
+    // movimiento para ubicarlo". Antes la lista de pendientes decía solo
+    // "ACH" (por la moneda) y había que adivinar en qué consola buscarlo;
+    // solo los de Coinsenda decían su cuenta. Es el panel: aquí sí se nombra
+    // al aliado (el cliente ve solo la cuenta).
+    // Cada cuenta es de un proveedor (la misma regla que canalDe en
+    // admin-data/auditoria.ts): Cuenta 1 = Mouv, 2 = Finity, 3 = Coinsenda
+    // Jero, 4 = Coinsenda Kaupaloki. Manda lo que guardó el envío —su cuenta
+    // y su proveedor—; sin eso, la moneda con que pagó.
+    const PROV_CUENTA: Record<number, string> = { 1: 'Mouv', 2: 'Finity', 3: 'Coinsenda Jero', 4: 'Coinsenda Kaupaloki' };
+    const CUENTA_MONEDA: Record<string, number> = { COP_BREB: 1, COP_ACH: 2, COP_C3: 3, COP_C4: 4 };
     const etiquetaRiel = (t: any): string => {
       // Las filas del panel llegan APLANADAS (raw_data esparcido en la fila,
       // sin la llave raw_data): leer solo t.raw_data dejaba cada envío de
       // Coinsenda como "ACH" y con la cuenta adivinada por la moneda.
       const rd = { ...t, ...(t.raw_data ?? {}) };
-      // ACH por Mouv (ACH · Cuenta 1, desde el 22 nov) paga con COP_BREB: por
-      // la moneda se leía "Bre-B" y el fallo se buscaba en el riel equivocado.
-      if (String(rd.rail ?? '').toUpperCase() === 'ACH' && String(rd.proveedor ?? '') === 'mouv') return 'ACH · Cuenta 1 · Mouv';
-      if (String(rd.rail ?? '').toUpperCase() === 'BREB' && String(rd.proveedor ?? '') === 'finity') return 'Bre-B · Cuenta 2 · Finity';
-      if (String(t.proveedor ?? rd.proveedor ?? '') !== 'coinsenda') return railLabel(t.currency);
-      const cuenta = rd.coinsenda?.cuenta ?? rd.cuentaAch ?? rd.cuentaBreb ?? (String(t.currency) === 'COP_C4' ? 4 : 3);
-      const riel = rd.rail ?? rd.riel ?? (rd.cuentaBreb ? 'Bre-B' : 'ACH');
-      return `${String(riel).toUpperCase().includes('BRE') ? 'Bre-B' : 'ACH'} · Cuenta ${cuenta} · Coinsenda`;
+      const cur = String(t.currency ?? '');
+      if (cur.startsWith('USD')) return 'USDT';
+      // El riel lo dice la fila. ACH por Mouv (Cuenta 1, desde el 22 nov)
+      // paga con COP_BREB y Bre-B por Finity (Cuenta 2) con COP_ACH: por la
+      // moneda se leía el riel equivocado. Sin riel guardado, la moneda.
+      const rail = String(rd.rail ?? rd.riel ?? '').toUpperCase();
+      const esBreb = rail ? rail.includes('BRE') : (cur === 'COP_BREB' || !!rd.cuentaBreb);
+      const prov = String(rd.proveedor ?? '').toLowerCase();
+      const guardada = Number(rd.coinsenda?.cuenta ?? (esBreb ? rd.cuentaBreb : rd.cuentaAch));
+      let n: number | null = guardada >= 1 && guardada <= 4 ? guardada : (CUENTA_MONEDA[cur] ?? null);
+      // El proveedor guardado manda: Mouv es la 1 y Finity la 2.
+      if (prov === 'mouv') n = 1;
+      else if (prov === 'finity') n = 2;
+      else if (prov === 'coinsenda' && n !== 3 && n !== 4) n = cur === 'COP_C4' ? 4 : 3;
+      if (!n) return railLabel(cur);
+      return `${esBreb ? 'Bre-B' : 'ACH'} · Cuenta ${n} · ${PROV_CUENTA[n]}`;
     };
     // Lo que ya volvió al cliente (la conciliación o un admin): cuánto, cuándo
     // y por qué. Un rechazo devuelto ya no pide nada; se distingue de un
@@ -5853,16 +5871,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
       return t.toLocaleString('es-CO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
     };
     const fechaDe = (t: any) => t?.createdAt ?? t?.created_at ?? t?.raw_data?.requestedAt ?? t?.requestedAt ?? null;
-    // De qué cuenta salió cada fila, con la misma etiqueta que se muestra:
-    // «Bre-B» a secas es la Cuenta 1 (Mouv) y «ACH» a secas la Cuenta 2
-    // (Finity). Lo que no es de una cuenta COP (USDT, saldo) va en «Otros».
+    // De qué cuenta salió cada fila, con la misma etiqueta que se muestra.
+    // Lo que no es de una cuenta COP (USDT, saldo) va en «Otros».
     const cuentaDe = (t: any): string => {
-      const e = etiquetaRiel(t);
-      const m = /Cuenta (\d)/.exec(e);
-      if (m) return `Cuenta ${m[1]}`;
-      if (e === 'Bre-B') return 'Cuenta 1';
-      if (e === 'ACH') return 'Cuenta 2';
-      return 'Otros';
+      const m = /Cuenta (\d)/.exec(etiquetaRiel(t));
+      return m ? `Cuenta ${m[1]}` : 'Otros';
     };
     const enCuenta = (t: any) => fallosCuenta === 'todas' || cuentaDe(t) === fallosCuenta;
     const cuentasF = ['Cuenta 1', 'Cuenta 2', 'Cuenta 3', 'Cuenta 4', 'Otros'];
@@ -5945,8 +5958,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ onLogout, rol, p
                       {Number(t.amount).toLocaleString('es-CO')}
                       <span style={{ fontSize: 11.5, color: '#878E88', fontWeight: 600 }}> {String(t.currency ?? '').split('_')[0]}</span>
                     </span>
-                    <span style={{ fontSize: 10, fontWeight: 700, color: '#878E88', border: '1px solid rgba(255,255,255,0.14)', borderRadius: 999, padding: '2px 8px' }}>
-                      {railLabel(t.currency)}
+                    {/* El canal completo (riel · cuenta · proveedor): dice en
+                        qué consola buscar el envío. */}
+                    <span style={{ fontSize: 10.5, fontWeight: 700, color: '#F4F4F2', border: '1px solid rgba(255,255,255,0.18)', borderRadius: 999, padding: '2px 9px', whiteSpace: 'nowrap' }}>
+                      {etiquetaRiel(t)}
                     </span>
                     <span style={{ fontSize: 11.5, color: 'rgba(244,244,242,0.45)' }}>{fmtDate(fechaDe(t))}</span>
                     {(t.avisoFinityFallo ?? t.raw_data?.avisoFinityFallo) && (
