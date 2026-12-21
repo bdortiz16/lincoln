@@ -18,6 +18,7 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import { digitoVerificacionNit } from '../../lib/nit';
+import { fuentesClaveSinRespuesta } from '../../lib/riskFuentes';
 
 export type Nivel = { k: string; t: string; sub: string; c: string };
 // Colores sobre fondo claro (el cuerpo del carnet es claro).
@@ -27,6 +28,7 @@ const NIVELES: Record<string, Nivel> = {
   alto: { k: 'alto', t: 'Alto', sub: 'No operar', c: '#D93636' },
   revisar: { k: 'revisar', t: 'Revisar', sub: 'Nombre no corresponde', c: '#D93636' },
   sin_validar: { k: 'sin_validar', t: 'Revisar', sub: 'Identidad sin validar', c: '#C27803' },
+  incompleta: { k: 'incompleta', t: 'Incompleta', sub: 'Repetir consulta', c: '#C27803' },
   sin_verificar: { k: 'sin_verificar', t: '—', sub: 'Sin verificar', c: '#6B726C' },
 };
 // Mismo criterio que el veredicto de la pantalla (RiskCliente).
@@ -36,6 +38,7 @@ export function nivelDe(c: any): Nivel {
   if (f?.nombreCoincide === false) return NIVELES.revisar;
   if (c?.operable === false || f?.operable === false || c?.categoria === 'alto' || f?.categoria === 'alto' || c?.grupo === 'alto') return NIVELES.alto;
   if (c?.categoria === 'medio' || f?.categoria === 'medio' || c?.grupo === 'medio') return NIVELES.medio;
+  if (fuentesClaveSinRespuesta(f).length) return NIVELES.incompleta;
   if (f?.categoria === 'sin_validar') return NIVELES.sin_validar;
   return NIVELES.bajo;
 }

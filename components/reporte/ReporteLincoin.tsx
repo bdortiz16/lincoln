@@ -14,6 +14,7 @@
 // página del PDF. Las librerías se cargan solo al descargar.
 // ════════════════════════════════════════════════════════
 import React, { useLayoutEffect, useRef, useState } from 'react';
+import { fuentesClaveSinRespuesta, listaFuentes } from '../../lib/riskFuentes';
 import ReactDOM from 'react-dom/client';
 // @ts-ignore — Vite importa el .svg como texto (?raw)
 import logoSarblock from './sarblock-on-light.svg?raw';
@@ -47,6 +48,8 @@ function veredicto(f: any): { t: string; c: string; texto: string } {
   // retiene: false (solo BDME, 25 nov): riesgo medio que no impide operar.
   if (f.categoria === 'medio' && f.retiene === false) return { t: 'RIESGO MEDIO', c: T.ambar, texto: 'Hallazgos de riesgo medio que no impiden operar. Quedan a la vista de cumplimiento.' };
   if (f.categoria === 'medio') return { t: 'RIESGO MEDIO · EN REVISIÓN', c: T.ambar, texto: f.bloqueo || 'Hallazgos que requieren revisión de cumplimiento.' };
+  const faltan = fuentesClaveSinRespuesta(f);
+  if (faltan.length) return { t: 'CONSULTA INCOMPLETA', c: T.ambar, texto: `No respondieron ${listaFuentes(faltan)}. No se puede dar el riesgo como bajo hasta repetir la consulta.` };
   if (f.categoria === 'sin_validar') return { t: 'IDENTIDAD SIN VALIDAR', c: T.ambar, texto: 'No se pudo contrastar el documento contra la fuente oficial.' };
   if (f.categoria === 'bajo') return { t: 'RIESGO BAJO', c: T.verde, texto: 'Sin coincidencias restrictivas. Se puede operar.' };
   return { t: 'SIN HALLAZGOS', c: T.verde, texto: 'No se encontraron antecedentes en las fuentes consultadas.' };

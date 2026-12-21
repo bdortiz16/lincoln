@@ -10,6 +10,7 @@
 // El detalle y la recarga se abren en un panel lateral. El saldo es tarjeta
 // y botón de recarga a la vez.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { fuentesClaveSinRespuesta, listaFuentes } from '../../lib/riskFuentes';
 import { descargarReporteLincoin } from '../reporte/ReporteLincoin';
 import { MapaColombia } from './MapaColombia';
 import { llamarFuncion } from '../../lib/edge';
@@ -58,6 +59,10 @@ const veredicto = (f: any, nombre: string, estado?: string): Tono => {
   if (f.nombreCoincide === false) return { t: 'El nombre no corresponde', corto: 'Revisar', c: C.rojo, txt: f.bloqueo };
   if (f.operable === false || f.categoria === 'alto') return { t: 'Riesgo alto', corto: 'Alto', c: C.rojo, txt: 'No se recomienda operar con esta persona.' };
   if (f.categoria === 'medio') return { t: 'Riesgo medio', corto: 'Medio', c: C.ambar, txt: 'Hay hallazgos que conviene revisar antes de operar.' };
+  // Sin Policía, Procuraduría, Contraloría o Rama Judicial no se dice
+  // "se puede operar" (21 dic, lib/riskFuentes.ts).
+  const faltan = fuentesClaveSinRespuesta(f);
+  if (faltan.length) return { t: 'Consulta incompleta', corto: 'Incompleta', c: C.ambar, txt: `No respondieron ${listaFuentes(faltan)}, así que no se puede dar el riesgo como bajo. Lo volvemos a intentar solos; si en unas horas sigue igual, repite la consulta.` };
   if (f.categoria === 'sin_validar') return { t: 'Identidad sin validar', corto: 'Revisar', c: C.ambar, txt: f.nombreReal ? 'La Registraduría devolvió el nombre de este documento, pero no confirmó su estado. Sin hallazgos en listas.' : 'No se pudo contrastar el documento con la fuente oficial.' };
   return { t: f.categoria === 'bajo' ? 'Riesgo bajo' : 'Sin hallazgos', corto: 'Bajo', c: C.verde, txt: `Se puede operar con ${nombre || 'esta persona'}.` };
 };
@@ -127,7 +132,8 @@ export const Resultado: React.FC<{ consulta: any; compacto?: boolean; acciones?:
   // Si hay incidencias se muestran de una: es lo primero que hay que leer.
   const [verPorque, setVerPorque] = useState((f?.hallazgos ?? []).length > 0 || !compacto);
   const nombre = consulta.nombreOficial || consulta.nombreEscrito || (consulta.estado === 'no_verificado' || f?.documentoNoEncontrado ? 'Documento no encontrado' : 'Sin nombre');
-  const v = veredicto(f, nombre.split(' ')[0], consulta.estado);
+  // Sin nombre oficial ni escrito no se arma "Se puede operar con Sin.".
+  const v = veredicto(f, (consulta.nombreOficial || consulta.nombreEscrito || '').split(' ')[0], consulta.estado);
   const fuentes: any[] = f?.sarblock?.catalog ?? [];
   // Antes decía "27 fuentes revisadas" aunque 22 no se hubieran revisado.
   const limpias = fuentes.filter(x => x.status === 'CLEAR' || x.status === 'VERIFIED').length;

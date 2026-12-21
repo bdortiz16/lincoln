@@ -814,6 +814,54 @@ async function cerrarConsultaRisk(cq: any, check: any) {
   }
 }
 
+// Consultas de Lincoin Risk que cerraron con fuentes caídas (PARTIAL). 21 dic:
+// desde el 18 dic la Policía y la Procuraduría de Sarblock fallan a ratos, y
+// esas consultas quedaban así para siempre: sin el nombre verificado y con
+// "Riesgo bajo · se puede operar" sin haber revisado los antecedentes.
+// El barrido le pide a Sarblock el reintento de las fuentes (el mismo check,
+// gratis, como con los beneficiarios) y, cuando llega algo nuevo, reescribe la
+// ficha. Hasta MAX_REINTENTOS, con 20 min entre uno y otro, durante 48 h.
+async function completarRiskIncompletas(hasta: number): Promise<number> {
+  const desde = new Date(Date.now() - 48 * 3600_000).toISOString()
+  const { data } = await db.from('risk_consultas').select('*').eq('estado', 'lista').gte('at', desde)
+    .filter('ficha->>incompleta', 'eq', 'true').order('at', { ascending: false }).limit(15)
+  let n = 0
+  for (const cq of (data ?? []) as any[]) {
+    if (Date.now() > hasta) break
+    if (!cq.check_id) continue
+    let check: any
+    try { check = await cliente().leerCheck(String(cq.check_id)) } catch (e) { if (esLimite(e)) break; continue }
+    if (!terminado(check)) continue
+    const f = (cq.ficha ?? {}) as Record<string, any>
+    const marcas = { ...(f.riskReintentos ? { riskReintentos: f.riskReintentos } : {}), ...(f.riskReintentoAt ? { riskReintentoAt: f.riskReintentoAt } : {}) }
+    let ficha: Record<string, any> = f
+    // Llegó algo nuevo (una fuente respondió, o el check quedó completo): se
+    // vuelve a juzgar con lo que hay.
+    if (check.aggregateOutcome !== f.sarblock?.aggregateOutcome || estable(check.catalog) !== estable(f.sarblock?.catalog)) {
+      const ruesTraslado = await trasladoVigente(check, cq.tipo_documento, cq.documento)
+      ficha = { ...traducir(check, { documento: cq.documento, tipoDocumento: cq.tipo_documento, nombre: cq.nombre_escrito ?? undefined, ruesTraslado,
+        revisionesPenales: await revisionesDelPadron(cq.tipo_documento, cq.documento) }), ...marcas }
+      if (ficha.estado !== 'finalizado') continue
+      const { data: upd } = await db.from('risk_consultas').update({ ficha, nombre_oficial: ficha.nombreReal ?? cq.nombre_oficial ?? null, categoria: ficha.categoria ?? null, operable: ficha.operable ?? null,
+        riesgos: R.tiposDeRiesgo(ficha as any), despachos: R.despachos(ficha as any), actualizado_at: new Date().toISOString() }).eq('id', cq.id).eq('estado', 'lista').select('id')
+      if (upd?.length) {
+        await padronGuardar(db, cq.tipo_documento, cq.documento, ficha as any, cq.user_id, 'manual')
+        await auditar('sarblock.risk_completada', { userId: cq.user_id, consultaId: cq.id, documento: cq.documento, completa: ficha.incompleta !== true, categoria: ficha.categoria ?? null, conNombre: !!ficha.nombreReal })
+        n++
+      }
+    }
+    if (ficha.incompleta !== true || !hayQueReintentar(check)) continue
+    const intentos = Number(ficha.riskReintentos ?? 0)
+    const ultimo = Date.parse(String(ficha.riskReintentoAt ?? '')) || 0
+    if (intentos >= MAX_REINTENTOS || Date.now() - ultimo < 20 * 60_000) continue
+    try { await cliente().reintentarFuentes(String(cq.check_id)) } catch (e) { if (esLimite(e)) break; continue }
+    const ahora = new Date().toISOString()
+    await db.from('risk_consultas').update({ ficha: { ...ficha, riskReintentos: intentos + 1, riskReintentoAt: ahora }, actualizado_at: ahora }).eq('id', cq.id).eq('estado', 'lista')
+    await auditar('sarblock.risk_reintento_fuentes', { userId: cq.user_id, consultaId: cq.id, documento: cq.documento, intento: intentos + 1 })
+  }
+  return n
+}
+
 // Consultas de Risk que se quedaron "consultando" más de un día. Nadie las
 // cerraba: si el cliente no volvía a abrirlas, la consulta pagada quedaba
 // perdida. Se le pregunta a Sarblock una última vez: si terminó, se cierra
@@ -1395,6 +1443,8 @@ Deno.serve(async (req) => {
       }
       let riskCerradas = 0
       try { riskCerradas = await cerrarRiskAtascadas(inicio + 120_000) } catch (e) { console.warn('[sarblock] barrido risk', String((e as Error)?.message ?? e)) }
+      let riskCompletadas = 0
+      try { riskCompletadas = await completarRiskIncompletas(inicio + 125_000) } catch (e) { console.warn('[sarblock] barrido risk incompletas', String((e as Error)?.message ?? e)) }
       let cartera: unknown = null
       try { cartera = await carteraVuelta(inicio + 130_000) } catch (e) { console.warn('[sarblock] barrido cartera', String((e as Error)?.message ?? e)) }
       // Una tanda de personas del padrón juzgadas con una matriz anterior:
@@ -1410,7 +1460,7 @@ Deno.serve(async (req) => {
           if (await rejuzgarDocumento(String(v.doc_type), String(v.doc_number))) rejuzgadas++
         }
       } catch (e) { console.warn('[sarblock] barrido rejuzgar', String((e as Error)?.message ?? e)) }
-      return json({ ok: true, cuentas: cuentas.length, cerrados, riskCerradas, cartera, rejuzgadas })
+      return json({ ok: true, cuentas: cuentas.length, cerrados, riskCerradas, riskCompletadas, cartera, rejuzgadas })
     }
 
     if (accion === 'estado') {
