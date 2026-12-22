@@ -560,6 +560,16 @@ async function usarCheckAnterior(uid: string, doc: string, f: any, por: string |
 // ── Recoger ─────────────────────────────────────────────────────────────
 const MAX_REINTENTOS = 3
 const MAX_RELANZAMIENTOS_FUENTE = 2
+// Reintentos AUTOMÁTICOS de una fuente pendiente por ficha (uno cada 20 min:
+// unas 2 h). Antes no tenían tope: el 22 dic, 102 reintentos en 3 h de fichas
+// del día anterior gastaban el cupo de llamadas de Sarblock y las consultas
+// nuevas no se alcanzaban a leer. Pasado el tope queda «FUENTE PENDIENTE» en
+// la bandeja y decide Cumplimiento (a mano sí se puede seguir reintentando).
+const MAX_REINTENTOS_FUENTE_AUTO = 6
+// ¿Al check todavía le falta alguna fuente? La misma regla de fichaIncompleta,
+// sobre lo que Sarblock acaba de devolver.
+const checkIncompleto = (check: any) =>
+  fichaIncompleta({ proveedor: 'sarblock', estado: 'finalizado', sarblock: { catalog: check?.catalog, aggregateOutcome: check?.aggregateOutcome } })
 // JSON con las llaves en orden, para comparar sin que importe el orden.
 const estable = (v: unknown): string => JSON.stringify(v, (_k, x) =>
   x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : x)
@@ -577,7 +587,16 @@ async function recoger(uid: string, soloCheck?: string, manual = false) {
   const raw = await leerRaw(uid)
   const fichas: Record<string, any> = raw?.tusdatos?.beneficiarios ?? {}
   let cerrados = 0, reintentados = 0, limitado = false
-  for (const [doc, f] of Object.entries(fichas)) {
+  const limite429 = async (doc: string, f: any) => {
+    limitado = true
+    await auditar('sarblock.limite_429', { userId: uid, documento: doc, checkId: f?.jobid ?? null, accion: accionEnCurso || null, manual })
+  }
+  // Primero las consultas EN CURSO (lo que el cliente está esperando para
+  // enviar), después las cerradas con una fuente pendiente. Antes iban en el
+  // orden de la ficha: las viejas primero gastaban el cupo con reintentos y,
+  // al llegar a las nuevas, Sarblock respondía 429 y no se leían (22 dic).
+  const orden = (f: any) => String(f?.estado ?? '') === 'procesando' ? 0 : 1
+  for (const [doc, f] of Object.entries(fichas).sort(([, a], [, b]) => orden(a) - orden(b))) {
     if (soloCheck && String(f?.jobid ?? '') !== soloCheck) continue
     // Una ficha juzgada con una versión anterior de la matriz se vuelve a
     // juzgar con la vigente, desde lo que ya se pagó: gratis y sin esperar.
@@ -597,15 +616,26 @@ async function recoger(uid: string, soloCheck?: string, manual = false) {
     const enCursoAun = paso !== null
     if (f?.proveedor !== 'sarblock' || !f.jobid || (f.estado !== 'procesando' && !enCursoAun)) continue
     if (paso === 'esperar') continue
+    // Antes de pedir otra vez una fuente, se LEE el check: casi siempre la
+    // fuente ya respondió sola (Sarblock, 22 dic: «con volver a consultarlos
+    // por GET verán el resultado actualizado, sin relanzarlos»). Si ya está
+    // completo se cierra con eso; solo si sigue faltando se reintenta.
+    let leido: any = null
     if (paso === 'reintentar') {
-      const r = await reintentarFuente(uid, doc, f, MAX_RELANZAMIENTOS_FUENTE)
-      if (r === 'limite') break
-      reintentados++
-      continue
+      try { leido = await cliente().leerCheck(f.jobid) } catch (e) {
+        if (esLimite(e)) { await limite429(doc, f); break }
+      }
+      if (!(leido && terminado(leido) && !checkIncompleto(leido))) {
+        if (Number(f.reintentosFuente ?? 0) >= MAX_REINTENTOS_FUENTE_AUTO) continue
+        const r = await reintentarFuente(uid, doc, f, MAX_RELANZAMIENTOS_FUENTE)
+        if (r === 'limite') { await limite429(doc, f); break }
+        reintentados++
+        continue
+      }
     }
     try {
       const sb = cliente()
-      const check = await sb.leerCheck(f.jobid)
+      const check = leido ?? await sb.leerCheck(f.jobid)
       if (!terminado(check)) continue
       const n = Number(f.sarblockReintentos ?? 0)
       if (!enCursoAun && hayQueReintentar(check) && n < MAX_REINTENTOS) {
@@ -643,11 +673,7 @@ async function recoger(uid: string, soloCheck?: string, manual = false) {
       // Sarblock limitó las llamadas (429): la próxima vuelta. Queda en
       // auditoría: antes se cortaba sin rastro y no se sabía cuántas veces
       // el límite frenaba la lectura de resultados.
-      if (esLimite(e)) {
-        limitado = true
-        await auditar('sarblock.limite_429', { userId: uid, documento: doc, checkId: f.jobid ?? null, accion: accionEnCurso || null, manual })
-        break
-      }
+      if (esLimite(e)) { await limite429(doc, f); break }
       await auditar('sarblock.lectura_fallida', { userId: uid, documento: doc, motivo: String((e as Error)?.message ?? e).slice(0, 300) })
     }
   }
