@@ -388,7 +388,7 @@ export const ContadorDashboard: React.FC<{ onLogout: () => void }> = ({ onLogout
       {confirmarSalir && (
         <ConfirmarModal
           titulo="¿Cerrar sesión?"
-          texto="Para volver a entrar necesitarás tu correo y tu contraseña, o tu cuenta de Google."
+          texto="Para volver a entrar usa tu cuenta de Google o Apple."
           confirmar="Cerrar sesión"
           onConfirmar={() => { setConfirmarSalir(false); onLogout(); }}
           onCancelar={() => setConfirmarSalir(false)}

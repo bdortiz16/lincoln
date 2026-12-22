@@ -1,12 +1,17 @@
 import React, { useState, useEffect, useRef } from 'react';
-
-declare global { interface Window { grecaptcha: any } }
-import { Eye, EyeOff, ArrowLeft, AlertTriangle, X, CheckCircle, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, AlertTriangle, ShieldCheck } from 'lucide-react';
 import { Logo } from './Logo';
 import { CodeInput } from './CodeInput';
-import { TurnstileWidget, captchaEnabled } from './TurnstileWidget';
+import { BotonesIngreso } from './BotonesIngreso';
 import { useSystemConfig } from '../context/SystemConfigContext';
 import { useDatabase } from '../context/DatabaseContext';
+
+// 22 dic, el dueño: "quitar la opción de ingresar con correo y contraseña,
+// solo sea por Google o Apple". Esta pantalla ya no tiene correo, contraseña,
+// "Recuperar contraseña" ni CAPTCHA (protegía el formulario de contraseña;
+// Google y Apple tienen el suyo). Los pasos del 2FA siguen iguales: después
+// de Google o Apple, la cuenta con 2FA pide su código (ver DatabaseContext,
+// manejador de sesión → beginMfaFlow).
 
 interface LoginProps {
   onRegisterClick: () => void;
@@ -64,9 +69,6 @@ const AvisoIngreso: React.FC<{ texto: string }> = ({ texto }) => {
 };
 
 export const Login: React.FC<LoginProps> = ({ onRegisterClick, onLoginSuccess, onBack, userRole = 'business', revisor = false, errorInicial = null }) => {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(errorInicial);
   useEffect(() => { if (errorInicial) setErrorMsg(errorInicial); }, [errorInicial]);
 
@@ -105,21 +107,11 @@ export const Login: React.FC<LoginProps> = ({ onRegisterClick, onLoginSuccess, o
       {' '}Pon la fecha y la hora en automático.
     </div>
   );
-  const [isLoading, setIsLoading] = useState(false);
-
-  // Forgot Password State
-  const [isForgotModalOpen, setIsForgotModalOpen] = useState(false);
-  const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotSent, setForgotSent] = useState(false);
-
   const { config } = useSystemConfig();
-  const { loginUser, loginWithGoogle, logoutUser, mfaPending, completeMFALogin, cancelMFALogin, sendPasswordReset, getMfaError, passkeyPending, loginConPasskey, mfaCuenta } = useDatabase();
-
-  // Sin llave por defecto: reCAPTCHA queda opcional (el flujo resuelve token ''
-  // y continúa). Se activa cargando una site key válida vía admin → recaptchaSiteKey.
-  const RECAPTCHA_SITE_KEY: string = config.recaptchaSiteKey || '';
-  const recaptchaRef = useRef<HTMLDivElement>(null);
-  const recaptchaWidgetId = useRef<number | null>(null);
+  const { loginConProveedor, logoutUser, mfaPending, completeMFALogin, cancelMFALogin, getMfaError, passkeyPending, loginConPasskey, mfaCuenta, loginErrorDetail } = useDatabase();
+  // El portal por el que se entra: lo recuerda la pista de loginConProveedor
+  // para crear la cuenta con el tipo correcto si es la primera vez.
+  const portal: 'personal' | 'business' | 'contador' = userRole === 'personal' ? 'personal' : userRole === 'contador' ? 'contador' : 'business';
 
   // 2FA State
   const [mfaCode, setMfaCode] = useState('');
@@ -138,63 +130,6 @@ export const Login: React.FC<LoginProps> = ({ onRegisterClick, onLoginSuccess, o
     setMfaError(getMfaError() ?? '');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mfaPending]);
-  // CAPTCHA (Turnstile) — token de un solo uso; captchaKey remonta el widget.
-  const [captchaToken, setCaptchaToken] = useState('');
-  const [captchaKey, setCaptchaKey] = useState(0);
-
-  // reCAPTCHA v3: get a token invisibly — always resolves within 3 s
-  const getRecaptchaToken = (): Promise<string> =>
-    Promise.race([
-      new Promise<string>((resolve) => {
-        if (!RECAPTCHA_SITE_KEY || !window.grecaptcha?.ready) { resolve(''); return; }
-        window.grecaptcha.ready(() => {
-          window.grecaptcha.execute(RECAPTCHA_SITE_KEY, { action: 'login' })
-            .then(resolve)
-            .catch(() => resolve(''));
-        });
-      }),
-      new Promise<string>(resolve => setTimeout(() => resolve(''), 3000)),
-    ]);
-
-  const handleLogin = async () => {
-    setErrorMsg(null);
-    if (captchaEnabled && !captchaToken) { setErrorMsg('Completa la verificación anti-bot (CAPTCHA).'); return; }
-    setIsLoading(true);
-    // Absolute safety net — button always unsticks after 20 s even if something hangs
-    const safetyTimer = setTimeout(() => setIsLoading(false), 20000);
-    try {
-      await getRecaptchaToken();
-      const result = await loginUser(email, password, captchaToken || undefined, userRole === 'personal' ? 'personal' : 'business');
-      setCaptchaToken(''); setCaptchaKey(k => k + 1);
-
-      // 2FA pendiente: la contraseña FUE correcta; se muestra la pantalla del
-      // código (vía el estado mfaPending). No mostrar "credenciales inválidas".
-      if (result === 'MFA_REQUIRED') return;
-
-      const user = result;
-      if (!user) {
-        setErrorMsg("Credenciales inválidas. Por favor intenta nuevamente.");
-        return;
-      }
-
-      const malPortal = errorDePortal(userRole, user.role);
-      if (malPortal) { logoutUser('portal equivocado'); setErrorMsg(malPortal); return; }
-
-      if (config.maintenanceMode && user!.role !== 'admin') {
-        logoutUser('mantenimiento');
-        setErrorMsg("El sistema se encuentra en mantenimiento. Solo administradores pueden ingresar.");
-        return;
-      }
-
-      onLoginSuccess(user!.role as 'business' | 'personal' | 'admin');
-    } catch {
-      setErrorMsg("Error de conexión. Por favor intenta de nuevo.");
-    } finally {
-      clearTimeout(safetyTimer);
-      setIsLoading(false);
-    }
-  };
-
   const handleVerify2FA = async () => {
     if (mfaCode.length !== 6) return;
     // Un solo envío a la vez. El estado mfaLoading tarda un render en llegar:
@@ -251,18 +186,6 @@ export const Login: React.FC<LoginProps> = ({ onRegisterClick, onLoginSuccess, o
       await logoutUser('mantenimiento'); setMfaCode(''); setErrorMsg('El sistema se encuentra en mantenimiento. Solo administradores pueden ingresar.'); return;
     }
     onLoginSuccess(user.role as 'business' | 'personal' | 'admin');
-  };
-
-  const handleForgotPassword = async () => {
-    if (!forgotEmail.trim()) return;
-    await sendPasswordReset(forgotEmail.trim());
-    setForgotSent(true);
-  };
-
-  const closeForgotModal = () => {
-    setIsForgotModalOpen(false);
-    setForgotSent(false);
-    setForgotEmail('');
   };
 
   // --- 2FA VERIFICATION SCREEN ---
@@ -382,133 +305,23 @@ export const Login: React.FC<LoginProps> = ({ onRegisterClick, onLoginSuccess, o
       )}
 
       {avisoReloj}
-      {errorMsg && <AvisoIngreso texto={errorMsg} />}
+      {/* El motivo de la pantalla (App) o el del contexto: una sesión que se
+          abrió con contraseña y se cerró, o un proveedor sin configurar. */}
+      {(errorMsg ?? loginErrorDetail) && <AvisoIngreso texto={(errorMsg ?? loginErrorDetail)!} />}
 
       <div className="w-full max-w-md space-y-6">
-        <div className="relative group">
-          <input
-            type="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="peer w-full h-12 px-4 border border-slate-500 rounded-lg text-slate-900 focus:outline-none focus:border-[#0C0E0D] focus:ring-1 focus:ring-[#0C0E0D] bg-[#EBF2FA]/50 pt-3"
-            placeholder=" "
-            onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
-          />
-          <label className="absolute left-4 top-0.5 text-[10px] text-slate-900 font-semibold transition-all peer-placeholder-shown:top-3.5 peer-placeholder-shown:text-sm peer-placeholder-shown:text-slate-800 peer-focus:top-0.5 peer-focus:text-[10px] peer-focus:text-[#0C0E0D]">
-            E-mail
-          </label>
-        </div>
+        <BotonesIngreso onProveedor={p => loginConProveedor(p, portal)} />
 
-        <div className="relative group">
-          <input
-            type={showPassword ? "text" : "password"}
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="peer w-full h-12 px-4 border border-slate-500 rounded-lg text-slate-900 focus:outline-none focus:border-[#0C0E0D] focus:ring-1 focus:ring-[#0C0E0D] bg-[#EBF2FA]/50 pt-3 pr-10"
-            placeholder=" "
-            onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
-          />
-          <label className="absolute left-4 top-0.5 text-[10px] text-slate-900 font-semibold transition-all peer-placeholder-shown:top-3.5 peer-placeholder-shown:text-sm peer-placeholder-shown:text-slate-800 peer-focus:top-0.5 peer-focus:text-[10px] peer-focus:text-[#0C0E0D]">
-            Contraseña
-          </label>
-          <button
-            type="button"
-            onClick={() => setShowPassword(!showPassword)}
-            className="absolute right-3 top-3 text-slate-800 hover:text-slate-800 focus:outline-none"
-          >
-            {showPassword ? <Eye size={20} /> : <EyeOff size={20} />}
-          </button>
-        </div>
+        <p className="text-xs text-slate-500 leading-relaxed text-center">
+          Al continuar aceptas los <a href="/terminos" target="_blank" rel="noopener noreferrer" className="underline text-slate-700">Términos y Condiciones</a>,
+          la <a href="/privacidad" target="_blank" rel="noopener noreferrer" className="underline text-slate-700">Política de Tratamiento de Datos Personales</a> y
+          la <a href="/sarlaft" target="_blank" rel="noopener noreferrer" className="underline text-slate-700">Política SARLAFT</a> de Lincoin.
+        </p>
 
-        {captchaEnabled && <TurnstileWidget onToken={setCaptchaToken} resetKey={captchaKey} className="flex justify-center" />}
-
-        <button
-          onClick={handleLogin}
-          disabled={isLoading || (captchaEnabled && !captchaToken)}
-          className="btn-shine w-full h-12 bg-[#0C0E0D] hover:bg-[#161A17] font-bold rounded-lg transition-all duration-200 shadow-lg shadow-green-900/20 disabled:opacity-70 hover:shadow-xl hover:shadow-green-500/30 hover:-translate-y-0.5 active:scale-[0.98] active:translate-y-0"
-        >
-          {isLoading ? 'Iniciando sesión...' : 'Iniciar sesión'}
-        </button>
-
-        <>
-        <div className="flex items-center gap-3">
-          <div className="flex-1 h-px bg-slate-200" />
-          <span className="text-xs text-slate-800 font-medium">o continúa con</span>
-          <div className="flex-1 h-px bg-slate-200" />
-        </div>
-
-        <button
-          onClick={() => loginWithGoogle(userRole === 'personal' ? 'personal' : userRole === 'contador' ? 'contador' : 'business')}
-          type="button"
-          disabled={captchaEnabled && !captchaToken}
-          title={captchaEnabled && !captchaToken ? 'Espera la verificación anti-bot' : undefined}
-          className="w-full h-12 flex items-center justify-center gap-3 border border-slate-500 rounded-lg bg-white hover:bg-slate-50 transition-all duration-200 text-slate-900 font-semibold text-sm shadow-sm hover:shadow-md hover:-translate-y-0.5 active:scale-[0.98] active:translate-y-0 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0 disabled:hover:shadow-sm"
-        >
-          <svg className="w-5 h-5" viewBox="0 0 24 24">
-            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"/>
-            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"/>
-            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z"/>
-            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"/>
-          </svg>
-          Continuar con Google
-        </button>
-        </>
-
-        <div className="flex justify-between items-center text-sm pt-2">
-          <div className="text-slate-900">
-            ¿Eres nuevo? <button onClick={onRegisterClick} className="text-[#0C0E0D] font-bold hover:underline">{userRole === 'contador' ? (revisor ? 'Crea tu cuenta de revisor fiscal' : 'Crea tu cuenta de contador') : 'Regístrate'}</button>
-          </div>
-          <button onClick={() => setIsForgotModalOpen(true)} className="text-slate-800 hover:text-[#0C0E0D] transition-colors">
-            Recuperar contraseña
-          </button>
+        <div className="text-sm text-center pt-1 text-slate-900">
+          ¿Eres nuevo? <button onClick={onRegisterClick} className="text-[#0C0E0D] font-bold hover:underline">{userRole === 'contador' ? (revisor ? 'Crea tu cuenta de revisor fiscal' : 'Crea tu cuenta de contador') : 'Regístrate'}</button>
         </div>
       </div>
-
-      {RECAPTCHA_SITE_KEY && (
-        <div className="fixed bottom-6 text-[10px] text-slate-800 text-center max-w-lg">
-          This site is protected by reCAPTCHA and the Google <a href="https://policies.google.com/privacy" target="_blank" rel="noopener noreferrer" className="text-[#0C0E0D]">Privacy Policy</a> and <a href="https://policies.google.com/terms" target="_blank" rel="noopener noreferrer" className="text-[#0C0E0D]">Terms of Service</a> apply.
-        </div>
-      )}
-
-      {/* FORGOT PASSWORD MODAL */}
-      {isForgotModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in zoom-in-95 p-8 relative">
-            <button onClick={closeForgotModal} className="absolute top-4 right-4 text-slate-800 hover:text-slate-800">
-              <X size={20} />
-            </button>
-            {!forgotSent ? (
-              <>
-                <h3 className="text-xl font-bold text-[#0C0E0D] mb-2 text-center">Recuperar Contraseña</h3>
-                <p className="text-slate-900 text-sm text-center mb-6">Ingresa tu correo electrónico y te enviaremos las instrucciones.</p>
-                <div className="relative mb-6">
-                  <input
-                    type="email"
-                    value={forgotEmail}
-                    onChange={(e) => setForgotEmail(e.target.value)}
-                    className="peer w-full h-12 px-4 border border-slate-500 rounded-lg text-slate-900 focus:border-[#0C0E0D] outline-none"
-                    placeholder="tu@email.com"
-                  />
-                </div>
-                <button onClick={handleForgotPassword} className="w-full h-12 bg-[#0C0E0D] font-bold rounded-lg hover:bg-[#161A17] transition-colors">
-                  Enviar Instrucciones
-                </button>
-              </>
-            ) : (
-              <div className="text-center py-4">
-                <div className="w-16 h-16 bg-green-100 text-green-600 rounded-full flex items-center justify-center mx-auto mb-4">
-                  <CheckCircle size={32} />
-                </div>
-                <h3 className="text-xl font-bold text-slate-800 mb-2">¡Correo Enviado!</h3>
-                <p className="text-slate-900 text-sm mb-6">Revisa tu bandeja de entrada. Hemos enviado un enlace para restablecer tu contraseña.</p>
-                <button onClick={closeForgotModal} className="w-full h-12 border border-slate-500 text-slate-800 font-bold rounded-lg hover:bg-slate-50 transition-colors">
-                  Volver al Login
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 };

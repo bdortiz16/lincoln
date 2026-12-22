@@ -3556,12 +3556,6 @@ export const PersonalDashboard: React.FC<PersonalDashboardProps> = ({ onLogout }
       updateUserProfile(currentUser.id, { [key]: current === false ? true : false }).catch(() => showToast('No se pudo guardar la preferencia. Intenta de nuevo.', 4000, 'error'));
   };
 
-  const handleSendPasswordReset = async () => {
-      if (!currentUser?.email) return;
-      await sendPasswordReset(currentUser.email);
-      showToast('Email de restablecimiento enviado a ' + currentUser.email);
-  };
-
   // ── Verificación de beneficiarios en Kumplo ─────────────────────────────
   // La dispara el SERVIDOR por lotes, desde la sección de Beneficiarios
   // (acción 'verificar_pendientes'). Acá vivía un bucle que recorría los
@@ -3657,12 +3651,13 @@ export const PersonalDashboard: React.FC<PersonalDashboardProps> = ({ onLogout }
                   <div style={card}>
                       <p style={sectionLabel}>SEGURIDAD</p>
                       <div style={{ marginTop: 6 }}>
+                          {/* «Contraseña · Cambiar» se quitó el 22 dic: se entra solo con
+                              Google o Apple y no hay contraseña que cambiar. */}
                           <div className="flex items-center justify-between" style={{ gap: 12, padding: '14px 0', borderBottom: rowBorder }}>
                               <div style={{ minWidth: 0 }}>
-                                  <p style={{ fontSize: 13.5, fontWeight: 600, color: '#F4F4F2' }}>Contraseña</p>
-                                  <p style={{ fontSize: 12, color: '#878E88' }}>Te llega un email para cambiarla</p>
+                                  <p style={{ fontSize: 13.5, fontWeight: 600, color: '#F4F4F2' }}>Ingreso</p>
+                                  <p style={{ fontSize: 12, color: '#878E88' }}>Con tu cuenta de Google o Apple</p>
                               </div>
-                              <button onClick={handleSendPasswordReset} style={secBtn} className="hover:bg-white/[0.09] transition-colors">Cambiar</button>
                           </div>
                           <div className="flex items-center justify-between" style={{ gap: 12, padding: '14px 0', borderBottom: rowBorder }}>
                               <div style={{ minWidth: 0 }}>

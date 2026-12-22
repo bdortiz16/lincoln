@@ -124,7 +124,7 @@ export const ActivarDosPasosColaborador: React.FC<{ onSalir: () => Promise<void>
               </button>
             )}
             <p style={{ margin: '0 0 12px', fontSize: 12.5, color: TXT2, lineHeight: 1.5 }}>
-              Por seguridad, ahora vuelve a entrar con tu correo, tu contraseña y el código de la app.
+              Por seguridad, ahora vuelve a entrar con Google o Apple y el código de la app.
             </p>
             <button onClick={onSalir} style={boton}>Ya los guardé — entrar de nuevo</button>
           </>)}

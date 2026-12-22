@@ -30,6 +30,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { equipoPermite } from '../_shared/equipo.ts'
 import { requireMfaSession, igualSeguro } from '../_shared/admin-auth.ts'
+import { abiertaSinGoogleNiApple, MSG_SOLO_GOOGLE_APPLE } from '../_shared/ingreso.ts'
 import { nombreCuenta } from '../_shared/nombre-cuenta.ts'
 import { traeSecretoDeLaBase } from '../_shared/webhook-auth.ts'
 import { reclamarCandado, soltarCandado } from '../_shared/candado.ts'
@@ -1291,6 +1292,10 @@ async function completarCierre(
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
+  // Solo Google o Apple (22 dic, ver _shared/ingreso.ts): la mesa no atiende
+  // una sesión abierta con correo y contraseña, ni del cliente ni del panel.
+  // El vigilante (pg_cron) y otc-mesa→finity van sin sesión: no se tocan.
+  if (abiertaSinGoogleNiApple(req)) return json(401, { ok: false, error: MSG_SOLO_GOOGLE_APPLE, code: 'contrasena_deshabilitada' })
 
   try {
     const payload = await req.json().catch(() => ({})) as Record<string, any>

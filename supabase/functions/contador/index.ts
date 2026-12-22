@@ -39,6 +39,7 @@
 // ══════════════════════════════════════════════════════════════════
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { mergeRaw } from '../_shared/raw-data.ts'
+import { abiertaSinGoogleNiApple, MSG_SOLO_GOOGLE_APPLE } from '../_shared/ingreso.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_KEY  = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -157,6 +158,9 @@ const nombreDescarga = (d: DocEmpresa) => {
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
   if (req.method !== 'POST') return json({ ok: false, error: 'Método no permitido' }, 405)
+  // Solo Google o Apple (22 dic, ver _shared/ingreso.ts): el portal del
+  // contador no atiende una sesión abierta con correo y contraseña.
+  if (abiertaSinGoogleNiApple(req)) return json({ ok: false, error: MSG_SOLO_GOOGLE_APPLE, code: 'contrasena_deshabilitada' }, 401)
 
   let body: Record<string, unknown> = {}
   try { body = await req.json() } catch { return json({ ok: false, error: 'Cuerpo inválido' }, 400) }

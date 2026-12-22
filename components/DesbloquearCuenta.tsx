@@ -61,7 +61,7 @@ export const DesbloquearCuenta: React.FC = () => {
           <>
             <h1 style={{ fontSize: 19, fontWeight: 800, letterSpacing: '-0.4px', color: '#F4F4F2', margin: 0 }}>Desbloquear tu cuenta</h1>
             <p style={{ fontSize: 13, color: '#878E88', marginTop: 8, lineHeight: 1.6 }}>
-              La cuenta se bloqueó por intentos fallidos de ingreso. Si fuiste tú, desbloquéala. Si no fuiste tú, <b style={{ color: '#F4F4F2' }}>no la desbloquees</b> y cambia la contraseña.
+              La cuenta se bloqueó por intentos fallidos de ingreso. Si fuiste tú, desbloquéala. Si no fuiste tú, <b style={{ color: '#F4F4F2' }}>no la desbloquees</b> y revisa la seguridad de tu cuenta de Google o Apple.
             </p>
             <button onClick={desbloquear} disabled={estado === 'enviando'}
               style={{ width: '100%', marginTop: 20, padding: '13px 0', borderRadius: 11, fontSize: 14, fontWeight: 700, border: 'none', background: '#4ADE80', color: '#0C0E0D', cursor: estado === 'enviando' ? 'default' : 'pointer', opacity: estado === 'enviando' ? 0.6 : 1 }}>

@@ -5,12 +5,12 @@ import { DatabaseProvider, useDatabase } from '../context/DatabaseContext';
 import { ExchangeRateProvider } from '../context/ExchangeRateContext';
 import { ToastProvider } from './AdminPersonas/lib/toast';
 import { setRatesDbClient } from './AdminPersonas/sections/RatesPanel';
-import { supabase, enlaceClave, marcarEnlaceClave, olvidarEnlaceClave } from '../lib/supabaseClient';
+import { supabase, enlaceClave } from '../lib/supabaseClient';
 import { panelDeLaDireccion, esPanelEmpresas, rutaColaboradores } from '../lib/rutaPanel';
 import { AdminDashboard } from './AdminDashboard';
 import { AdminIdleGuard } from './AdminIdleGuard';
 import { Logo } from './Logo';
-import { TurnstileWidget, captchaEnabled } from './TurnstileWidget';
+import { BotonesIngreso } from './BotonesIngreso';
 import { Lock, LogOut, ShieldCheck, Fingerprint } from 'lucide-react';
 import { SelectorPais, paisElegido, olvidarPais, type PaisDisponible } from './SelectorPais';
 import { ActivarDosPasosColaborador } from './ActivarDosPasosColaborador';
@@ -23,11 +23,14 @@ import { PromptCodigo2fa } from './PromptCodigo2fa';
 // ingreso tiene que mostrarle "Colaboradores", no "Admin Empresas".
 const esColaboradoresAhora = () => typeof window !== 'undefined' && panelDeLaDireccion() === 'colaboradores';
 
-// El token de la invitación (lincoin.me/colaboradores?invitacion=…). No se usa
-// al abrir la página —los filtros de correo abren los enlaces solos y lo
-// gastaban—, sino al tocar "Crear mi contraseña".
-const tokenInvitacion: string | null = (() => {
-    try { return new URLSearchParams(window.location.search).get('invitacion'); } catch { return null; }
+// Desde el 22 dic al panel se entra solo con Google o Apple (pedido del
+// dueño). La invitación de colaboradores ya no trae un enlace para "Crear mi
+// contraseña": lleva a esta puerta, y la colaboradora entra con la cuenta de
+// Google o Apple del correo invitado. Un correo viejo con ?invitacion=… cae
+// en el ingreso normal; su token ya no abre sesión (un enlace de recuperación
+// era otra forma de entrar sin Google ni Apple).
+const traeInvitacion: boolean = (() => {
+    try { return new URLSearchParams(window.location.search).has('invitacion'); } catch { return false; }
 })();
 
 // ─────────────────────────────────────────────
@@ -163,52 +166,14 @@ if (typeof window !== 'undefined' && esPanelEmpresas()) {
 }
 
 const AdminEmpresasInner: React.FC = () => {
-    const { currentUser, isAuthLoading, loginUser, logoutUser, mfaPending, getMfaError, getLoginError, completeMFALogin, isPasswordRecovery, setNewPassword, cancelMFALogin, emailStepPending, completeEmailLogin, resendEmailCode, accountLocked, passkeyPending, loginConPasskey, mfaPasos, mfaCuenta, mfaErrorDetail } = useDatabase();
+    const { currentUser, isAuthLoading, loginConProveedor, loginErrorDetail, logoutUser, mfaPending, getMfaError, completeMFALogin, cancelMFALogin, emailStepPending, completeEmailLogin, resendEmailCode, accountLocked, passkeyPending, loginConPasskey, mfaPasos, mfaCuenta, mfaErrorDetail } = useDatabase();
     const esColaboradores = esColaboradoresAhora();
-    const [email, setEmail] = useState('');
-    const [password, setPassword] = useState('');
-    const [submitting, setSubmitting] = useState(false);
-    const [error, setError] = useState<string | null>(null);
     const [mfaCode, setMfaCode] = useState('');
     const [mfaError, setMfaError] = useState<string | null>(null);
     const [verifying, setVerifying] = useState(false);
-    const [captchaToken, setCaptchaToken] = useState('');
-    const [captchaKey, setCaptchaKey] = useState(0);
     const [useBackup, setUseBackup] = useState(false);
     const [emailCode, setEmailCode] = useState('');
     const [resendMsg, setResendMsg] = useState<string | null>(null);
-    const [pwd1, setPwd1] = useState('');
-    const [pwd2, setPwd2] = useState('');
-    const [pwdMsg, setPwdMsg] = useState<string | null>(null);
-    const [pwdBusy, setPwdBusy] = useState(false);
-    const [invEstado, setInvEstado] = useState<'listo' | 'usando' | 'error'>('listo');
-
-    const handleLogin = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (submitting) return;
-        if (captchaEnabled && !captchaToken) { setError('Completa la verificación anti-bot (CAPTCHA).'); return; }
-        setSubmitting(true);
-        setError(null);
-        try {
-            const result = await loginUser(email.trim(), password, captchaToken || undefined);
-            // El token de CAPTCHA es de un solo uso — se resetea para el próximo intento.
-            setCaptchaToken(''); setCaptchaKey(k => k + 1);
-            // 2FA pendiente: la contraseña FUE correcta. La pantalla cambia al
-            // paso del código (vía mfaPending). No mostrar "credenciales".
-            if (result === 'MFA_REQUIRED') { setSubmitting(false); return; }
-            const user = result;
-            if (!user) {
-                setError(getLoginError() ?? 'Credenciales incorrectas.');
-            } else if (user.role !== 'admin') {
-                setError((esColaboradores ? 'Esta cuenta no tiene acceso de colaborador.' : 'Esta cuenta no tiene permisos de administrador.'));
-                await logoutUser();
-            }
-            // Si es admin, currentUser se setea y el render cambia solo.
-        } catch {
-            setError('No se pudo iniciar sesión. Intenta de nuevo.');
-        }
-        setSubmitting(false);
-    };
 
     // Se acepta el código de 6 dígitos de la app O un código de respaldo
     // (10 caracteres, formato XXXXX-XXXXX; los emitidos antes de septiembre
@@ -264,46 +229,6 @@ const AdminEmpresasInner: React.FC = () => {
         setVerifying(false);
     };
 
-    if (tokenInvitacion && esColaboradores) {
-        const usarInvitacion = async () => {
-            setInvEstado('usando');
-            const { error: errInv } = await supabase.auth.verifyOtp({ token_hash: tokenInvitacion, type: 'recovery' });
-            if (errInv) { olvidarEnlaceClave(); setInvEstado('error'); return; }
-            // Con la sesión ya abierta, se recarga sin el token: la marca hace
-            // que la pantalla abra "crear contraseña", como el enlace viejo.
-            marcarEnlaceClave();
-            window.location.replace(rutaColaboradores());
-        };
-        return (
-            <div className="min-h-screen flex items-center justify-center p-4" style={{ backgroundColor: '#0C0E0D' }}>
-                <div className="w-full max-w-sm">
-                    <div className="flex justify-center mb-6"><Logo variant="white" /></div>
-                    <div className="bg-white rounded-2xl shadow-2xl p-6">
-                        <div className="flex items-center gap-2 mb-1">
-                            <ShieldCheck size={18} className="text-[#16A34A]" />
-                            <h1 className="font-bold text-lg text-[#0C0E0D]">Tu acceso de colaborador</h1>
-                        </div>
-                        {invEstado === 'error' ? (
-                            <>
-                                <p className="text-sm text-slate-600 mb-4 leading-relaxed">El enlace para crear tu contraseña ya se usó o venció. Pide que te reenvíen la invitación.</p>
-                                <a href={rutaColaboradores()} className="block w-full py-3 rounded-xl text-center bg-[#0C0E0D] font-bold text-sm" style={{ color: '#FFFFFF' }}>Ir al ingreso</a>
-                            </>
-                        ) : (
-                            <>
-                                <p className="text-sm text-slate-600 mb-4 leading-relaxed">Toca el botón para crear tu contraseña. El enlace sirve una sola vez.</p>
-                                <button type="button" onClick={usarInvitacion} disabled={invEstado === 'usando'}
-                                    className="w-full py-3 rounded-xl bg-[#0C0E0D] hover:bg-[#161A17] font-bold text-sm disabled:opacity-60" style={{ color: '#FFFFFF' }}>
-                                    {invEstado === 'usando' ? 'Abriendo…' : 'Crear mi contraseña'}
-                                </button>
-                            </>
-                        )}
-                    </div>
-                    <p className="text-center text-[10px] text-white/30 mt-4">Lincoin · Panel de colaboradores</p>
-                </div>
-            </div>
-        );
-    }
-
     if (isAuthLoading) {
         return (
             <div className="min-h-screen flex items-center justify-center" style={{ backgroundColor: '#0C0E0D' }}>
@@ -349,39 +274,11 @@ const AdminEmpresasInner: React.FC = () => {
                                     del intento y un enlace para reactivarla.
                                 </p>
                             </div>
-                            <button type="button" onClick={() => { cancelMFALogin(); setMfaCode(''); setEmailCode(''); setMfaError(null); setPassword(''); setUseBackup(false); }}
+                            <button type="button" onClick={() => { cancelMFALogin(); setMfaCode(''); setEmailCode(''); setMfaError(null); setUseBackup(false); }}
                                 className="w-full py-3 rounded-xl text-sm font-bold" style={{ backgroundColor: '#121413', color: '#F4F4F2', border: '1px solid rgba(255,255,255,0.12)' }}>
                                 Volver al inicio
                             </button>
                         </div>
-                    ) : isPasswordRecovery ? (
-                        <form onSubmit={async (e) => {
-                            e.preventDefault();
-                            if (pwd1.length < 10) { setPwdMsg('Usa al menos 10 caracteres.'); return; }
-                            if (pwd1 !== pwd2) { setPwdMsg('Las dos contraseñas no coinciden.'); return; }
-                            setPwdBusy(true); setPwdMsg(null);
-                            const err = await setNewPassword(pwd1);
-                            setPwdBusy(false);
-                            setPwdMsg(err ? `No se pudo guardar: ${err}` : esColaboradores ? '✅ Contraseña creada. Ahora entra con tu correo y tu contraseña.' : '✅ Contraseña cambiada. Ahora inicia sesión normalmente.');
-                            if (!err) { setPwd1(''); setPwd2(''); }
-                        }} className="space-y-3">
-                            <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
-                                <ShieldCheck size={16} className="text-[#16A34A]" />
-                                <p className="text-xs text-slate-600">
-                                    {esColaboradores
-                                        ? <>Crea tu contraseña (mínimo 10 caracteres). Después entra con tu correo y esta contraseña.</>
-                                        : <>Abriste el enlace de recuperación. Define tu contraseña nueva — este enlace <b>no</b> da acceso al panel.</>}
-                                </p>
-                            </div>
-                            <input type="password" value={pwd1} onChange={e => setPwd1(e.target.value)} placeholder="Contraseña nueva" autoComplete="new-password"
-                                className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-[#4ADE80] outline-none" />
-                            <input type="password" value={pwd2} onChange={e => setPwd2(e.target.value)} placeholder="Repítela" autoComplete="new-password"
-                                className="w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-[#4ADE80] outline-none" />
-                            {pwdMsg && <p className={`text-xs rounded-xl p-2.5 border ${pwdMsg.startsWith('✅') ? 'text-green-700 bg-green-50 border-green-200' : 'text-red-700 bg-red-50 border-red-200'}`}>{pwdMsg}</p>}
-                            <button type="submit" disabled={pwdBusy} style={{ color: '#FFFFFF' }} className="w-full py-3 rounded-xl bg-[#0C0E0D] hover:bg-[#161A17] font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-60">
-                                <Lock size={14} /> {pwdBusy ? 'Guardando…' : 'Guardar contraseña'}
-                            </button>
-                        </form>
                     ) : emailStepPending ? (
                         <form onSubmit={handleVerifyEmail} className="space-y-3">
                             <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl p-2.5">
@@ -396,7 +293,7 @@ const AdminEmpresasInner: React.FC = () => {
                             {mfaCuenta && (
                                 <p className="text-xs text-slate-500">
                                     Cuenta: <b className="text-slate-800">{mfaCuenta}</b> · ¿No es la tuya?{' '}
-                                    <button type="button" onClick={() => { cancelMFALogin(); setEmailCode(''); setMfaCode(''); setMfaError(null); setResendMsg(null); setPassword(''); setUseBackup(false); }} className="underline font-semibold text-slate-800">Entrar con otra cuenta</button>
+                                    <button type="button" onClick={() => { cancelMFALogin(); setEmailCode(''); setMfaCode(''); setMfaError(null); setResendMsg(null); setUseBackup(false); }} className="underline font-semibold text-slate-800">Entrar con otra cuenta</button>
                                 </p>
                             )}
                             <input
@@ -419,7 +316,7 @@ const AdminEmpresasInner: React.FC = () => {
                             <button type="button" onClick={async () => { setResendMsg('Enviando…'); const r = await resendEmailCode(); if (r.ok) setMfaError(null); setResendMsg(r.mensaje); }} className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 underline">
                                 Reenviar código
                             </button>
-                            <button type="button" onClick={() => { cancelMFALogin(); setEmailCode(''); setMfaCode(''); setMfaError(null); setResendMsg(null); setPassword(''); setUseBackup(false); }} className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800">
+                            <button type="button" onClick={() => { cancelMFALogin(); setEmailCode(''); setMfaCode(''); setMfaError(null); setResendMsg(null); setUseBackup(false); }} className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800">
                                 Cancelar
                             </button>
                         </form>
@@ -435,7 +332,7 @@ const AdminEmpresasInner: React.FC = () => {
                             <button type="button" onClick={handlePasskey} disabled={verifying} style={{ color: '#FFFFFF' }} className="w-full py-3 rounded-xl bg-[#0C0E0D] hover:bg-[#161A17] font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-60 transition-colors">
                                 <Fingerprint size={15} /> {verifying ? 'Esperando…' : 'Continuar'}
                             </button>
-                            <button type="button" onClick={() => { cancelMFALogin(); setEmailCode(''); setMfaCode(''); setMfaError(null); setResendMsg(null); setPassword(''); setUseBackup(false); }} className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800">
+                            <button type="button" onClick={() => { cancelMFALogin(); setEmailCode(''); setMfaCode(''); setMfaError(null); setResendMsg(null); setUseBackup(false); }} className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800">
                                 Cancelar
                             </button>
                         </div>
@@ -464,19 +361,18 @@ const AdminEmpresasInner: React.FC = () => {
                             <button type="button" onClick={() => { setUseBackup(v => !v); setMfaCode(''); setMfaError(null); }} className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 underline">
                                 {useBackup ? 'Volver al código normal' : 'Usar un código de respaldo'}
                             </button>
-                            <button type="button" onClick={() => { cancelMFALogin(); setMfaCode(''); setMfaError(null); setPassword(''); setUseBackup(false); }} className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800">
+                            <button type="button" onClick={() => { cancelMFALogin(); setMfaCode(''); setMfaError(null); setUseBackup(false); }} className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800">
                                 Cancelar
                             </button>
                         </form>
                     ) : (<>
-                    {/* El enlace del correo (crear o recuperar la contraseña) se
-                        abrió vencido o ya usado: Supabase vuelve con un error
-                        en la URL y antes no se decía nada. */}
-                    {enlaceClave.error && !currentUser && (
+                    {/* Un enlace viejo del correo (crear o recuperar la contraseña)
+                        ya no abre sesión: se dice por dónde entrar ahora. */}
+                    {(enlaceClave.error || traeInvitacion) && !currentUser && (
                         <div className="mb-4 bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-800">
-                            {enlaceClave.error === 'vencido'
-                                ? (esColaboradores ? 'El enlace para crear tu contraseña ya se usó o venció. Pide que te reenvíen la invitación.' : 'El enlace del correo ya se usó o venció. Pide uno nuevo.')
-                                : 'No se pudo abrir el enlace del correo. Pide que te lo reenvíen.'}
+                            {esColaboradores
+                                ? 'Ya no hace falta crear una contraseña: entra con la cuenta de Google o de Apple del correo al que te llegó la invitación.'
+                                : 'Los enlaces de contraseña ya no se usan: entra con Google o Apple.'}
                         </div>
                     )}
                     {currentUser && currentUser.role !== 'admin' && (
@@ -485,51 +381,15 @@ const AdminEmpresasInner: React.FC = () => {
                             <button onClick={() => logoutUser()} className="ml-1 font-bold underline">Cerrar sesión</button>
                         </div>
                     )}
-
-                    {/* Al guardar la contraseña la pantalla pasa sola al login
-                        (se cierra la sesión del enlace): el aviso se muestra
-                        acá, si no se perdía con el formulario anterior. */}
-                    {pwdMsg?.startsWith('✅') && (
-                        <p className="mb-3 text-xs rounded-xl p-2.5 border text-green-700 bg-green-50 border-green-200">{pwdMsg}</p>
+                    {/* Una sesión abierta con contraseña se cerró al llegar, o el
+                        proveedor no está activo: el motivo lo deja el contexto. */}
+                    {loginErrorDetail && !currentUser && (
+                        <p className="mb-3 text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5">{loginErrorDetail}</p>
                     )}
-                    <form onSubmit={handleLogin} className="space-y-3">
-                        <div>
-                            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Correo</label>
-                            <input
-                                type="email"
-                                value={email}
-                                onChange={e => setEmail(e.target.value)}
-                                autoComplete="username"
-                                required
-                                className="mt-1 w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-[#4ADE80] outline-none"
-                                placeholder="correo@empresa.com"
-                            />
-                        </div>
-                        <div>
-                            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Contraseña</label>
-                            <input
-                                type="password"
-                                value={password}
-                                onChange={e => setPassword(e.target.value)}
-                                autoComplete="current-password"
-                                required
-                                className="mt-1 w-full px-3 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-[#4ADE80] outline-none"
-                                placeholder="••••••••"
-                            />
-                        </div>
-                        {captchaEnabled && <TurnstileWidget onToken={setCaptchaToken} resetKey={captchaKey} className="flex justify-center" />}
-                        {error && (
-                            <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl p-2.5">{error}</p>
-                        )}
-                        <button
-                            type="submit"
-                            disabled={submitting || (captchaEnabled && !captchaToken)}
-                            style={{ color: '#FFFFFF' }}
-                            className="w-full py-3 rounded-xl bg-[#0C0E0D] hover:bg-[#161A17] font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-60 transition-colors"
-                        >
-                            <Lock size={14} /> {submitting ? 'Ingresando…' : 'Ingresar'}
-                        </button>
-                    </form>
+                    {/* Solo Google o Apple (22 dic). Al volver del proveedor, la
+                        cuenta del panel pasa por sus pasos: código al correo, app
+                        y llave (DatabaseContext → beginMfaFlow). */}
+                    <BotonesIngreso onProveedor={p => loginConProveedor(p, 'business')} />
                     </>)}
                 </div>
                 <p className="text-center text-[10px] text-white/30 mt-4">

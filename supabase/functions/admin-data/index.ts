@@ -1,5 +1,6 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { mergeRaw } from '../_shared/raw-data.ts'
+import { abiertaSinGoogleNiApple, MSG_SOLO_GOOGLE_APPLE } from '../_shared/ingreso.ts'
 import { reclamarCandado, soltarCandado } from '../_shared/candado.ts'
 import { FIELD_ENC_KEY, encField, decField, keyFp, KeyMismatchError } from '../_shared/field-crypto.ts'
 import { estadoLlaveCoinsenda, generarParCoinsenda, guardarLlaveCoinsenda, cuentaCoinsendaDe, secretoLlave, CUENTAS_COINSENDA, type CuentaCoinsenda } from '../_shared/coinsenda-llave.ts'
@@ -1914,30 +1915,17 @@ const NOMBRE_FUNCION: Record<string, string> = {
 }
 
 async function enviarInvitacionColaborador(
-  req: Request, email: string, nombre: string | null, funciones: string[], conEnlace: boolean,
+  req: Request, email: string, nombre: string | null, funciones: string[], _conEnlace: boolean,
 ): Promise<{ ok: boolean; motivo: string }> {
   if (!RESEND_KEY) return { ok: false, motivo: 'falta la llave de envío de correo (RESEND_API_KEY)' }
-  let enlace = PUERTA_COLABORADORES
-  if (conEnlace) {
-    // Enlace de un solo uso para CREAR la contraseña. Vence según la
-    // configuración de Auth (por defecto, 1 hora): por eso el panel tiene
-    // "Reenviar invitación".
-    const { data, error } = await db.auth.admin.generateLink({
-      type: 'recovery', email, options: { redirectTo: PUERTA_COLABORADORES },
-    })
-    const link = (data as any)?.properties?.action_link
-    const hashed = (data as any)?.properties?.hashed_token
-    if (error || (!link && !hashed)) return { ok: false, motivo: `no se pudo generar el enlace: ${error?.message ?? 'sin enlace'}` }
-    // El enlace de Supabase (action_link) se GASTA con solo abrirlo, y los
-    // filtros de correo (Gmail, Outlook, antivirus) abren los enlaces para
-    // revisarlos: la colaboradora llegaba a "el enlace ya se usó o venció".
-    // Ahora el correo lleva a lincoin.me/colaboradores con el token, y el
-    // token solo se usa cuando ella toca "Crear mi contraseña" (regla del
-    // proyecto: un enlace de correo no actúa al abrirse).
-    enlace = hashed
-      ? `${PUERTA_COLABORADORES}?invitacion=${encodeURIComponent(String(hashed))}`
-      : String(link)
-  }
+  // Desde el 22 dic al panel se entra solo con Google o Apple: el correo ya
+  // no lleva el enlace de un solo uso para "Crear mi contraseña" (un enlace
+  // de recuperación era, además, otra forma de abrir sesión sin Google ni
+  // Apple). Lleva a la puerta de colaboradores, donde se entra con la cuenta
+  // de Google o Apple de ESTE correo; la cuenta invitada se creó con el
+  // correo confirmado, así que Supabase la une sola a esa cuenta de Google.
+  // `_conEnlace` queda por los que llaman; ya no cambia nada.
+  const enlace = PUERTA_COLABORADORES
   const lista = funciones.map(f => `<li style="margin:2px 0">${escHtml(NOMBRE_FUNCION[f] ?? f)}</li>`).join('')
   const saludo = nombre ? `Hola, ${escHtml(nombre)}:` : 'Hola:'
   const html = `<div style="font-family:Archivo,Arial,sans-serif;background:#070808;padding:28px 16px">
@@ -1946,10 +1934,8 @@ async function enviarInvitacionColaborador(
       <p style="margin:0 0 10px;font-size:15px;color:#F4F4F2">${saludo}</p>
       <p style="margin:0 0 14px;font-size:14px;line-height:1.55;color:#C9CDC9">Te dieron acceso al panel de colaboradores de Lincoin. Podrás usar:</p>
       <ul style="margin:0 0 18px;padding-left:18px;font-size:14px;color:#F4F4F2">${lista}</ul>
-      <a href="${escHtml(enlace)}" style="display:inline-block;background:#4ADE80;color:#0A0B0A;text-decoration:none;font-weight:800;font-size:14px;padding:12px 20px;border-radius:10px">${conEnlace ? 'Crear mi contraseña' : 'Entrar al panel'}</a>
-      <p style="margin:18px 0 0;font-size:12.5px;line-height:1.55;color:#878E88">${conEnlace
-        ? 'Por seguridad, el enlace vence pronto y sirve una sola vez. Si se venció, pide que te reenvíen la invitación.'
-        : 'Entra con tu correo y tu contraseña de siempre.'} Al entrar por primera vez vas a activar la verificación en dos pasos con una app como Google Authenticator.</p>
+      <a href="${escHtml(enlace)}" style="display:inline-block;background:#4ADE80;color:#0A0B0A;text-decoration:none;font-weight:800;font-size:14px;padding:12px 20px;border-radius:10px">Entrar al panel</a>
+      <p style="margin:18px 0 0;font-size:12.5px;line-height:1.55;color:#878E88">Entra con <b style="color:#F4F4F2">Continuar con Google</b> o <b style="color:#F4F4F2">Continuar con Apple</b>, usando la cuenta de este mismo correo (${escHtml(email)}). Si tu correo no es de Google, puedes crear una cuenta de Google con él. Al entrar por primera vez vas a activar la verificación en dos pasos con una app como Google Authenticator.</p>
       <p style="margin:14px 0 0;font-size:12px;color:rgba(244,244,242,0.45)">Si no esperabas este correo, ignóralo.</p>
     </div></div>`
   try {
@@ -2556,6 +2542,15 @@ Deno.serve(async (req: Request) => {
       const uid = pingUrl.searchParams.get('u') ?? ''
       const tok = pingUrl.searchParams.get('t') ?? ''
       return new Response(null, { status: 302, headers: { Location: `${ORIGEN_APP}/desbloquear?u=${encodeURIComponent(uid)}&t=${encodeURIComponent(tok)}`, ...CORS } })
+    }
+
+    // Solo Google o Apple (22 dic): una sesión abierta con correo y
+    // contraseña no opera nada aquí, ni anota el 2FA (rememberMfaSession),
+    // así que tampoco puede mover plata por las demás funciones, que leen
+    // esa marca. Ver _shared/ingreso.ts. El cierre de fondo es apagar el
+    // proveedor Email en Supabase.
+    if (abiertaSinGoogleNiApple(req)) {
+      return json({ ok: false, success: false, error: MSG_SOLO_GOOGLE_APPLE, code: 'contrasena_deshabilitada' }, 401)
     }
 
     // ⚠️ El body se parsea ANTES del gate de admin — 'delete_self' e

@@ -243,7 +243,7 @@ export const SidebarEmpresas: React.FC<Props> = ({
       {confirmarSalir && (
         <ConfirmarModal
           titulo="¿Cerrar sesión?"
-          texto="Para volver a entrar necesitarás tu correo, tu contraseña y el código de verificación."
+          texto="Para volver a entrar necesitarás tu cuenta de Google o Apple y el código de verificación."
           confirmar="Cerrar sesión"
           onConfirmar={() => { setConfirmarSalir(false); onLogout(); }}
           onCancelar={() => setConfirmarSalir(false)}

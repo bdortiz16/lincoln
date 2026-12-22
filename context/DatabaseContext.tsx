@@ -6,6 +6,7 @@ import { firmarConPasskey, explicarErrorPasskey } from '../lib/webauthn';
 import { llamarFuncion } from '../lib/edge';
 import { conCodigo2fa, conCodigoCorreo } from '../lib/codigo2fa';
 import { rutaDelPanel, esPanelEmpresas } from '../lib/rutaPanel';
+import { entrarConProveedor, sesionSinGoogleNiApple, MSG_SOLO_GOOGLE_APPLE, type ProveedorIngreso } from '../lib/ingreso';
 import { VERSION_LEGAL } from '../lib/datosLegales';
 
 // --- TYPES ---
@@ -106,6 +107,10 @@ interface DatabaseContextType {
   actualizarListaRaw: (id: string, clave: string, cambio: (lista: any[]) => any[], respaldo?: any[] | null) => Promise<boolean>;
   loginUser: (email: string, pass?: string, captchaToken?: string, portal?: 'personal' | 'business') => Promise<User | null | 'MFA_REQUIRED'>;
   loginWithGoogle: (role?: 'personal' | 'business' | 'contador') => Promise<void>;
+  /** Entrar con Google o Apple (desde el 22 dic, la única forma de entrar).
+   *  Devuelve el motivo si no se pudo abrir; si sale bien, el navegador se va
+   *  al proveedor y vuelve con la sesión. */
+  loginConProveedor: (proveedor: ProveedorIngreso, role?: 'personal' | 'business' | 'contador') => Promise<string | null>;
   logoutUser: (motivo?: string) => Promise<void>;
   getBalance: (curr: string) => number;
   bumpLocalBalance: (currency: string, delta: number) => void;
@@ -213,6 +218,12 @@ const SUPABASE_ANON_FOR_FN = (import.meta.env.VITE_SUPABASE_ANON_KEY as string) 
 // código de una cuenta del panel: esa vive en /admin-empresas.
 // En admin.lincoin.me (11 dic) toda la página es panel.
 const EN_PANEL = typeof window !== 'undefined' && esPanelEmpresas();
+// 22 dic, el dueño: "quitar la opción de ingresar con correo y contraseña,
+// solo sea por Google o Apple en todos lados". Apaga el ingreso, el registro
+// y la recuperación con contraseña de este contexto (loginUser, registerUser,
+// sendPasswordReset) y cierra al llegar las sesiones abiertas de otra forma.
+// Ver lib/ingreso.ts.
+const SOLO_GOOGLE_APPLE = true;
 
 // A quién pertenece un token de sesión (el `sub` del JWT). Solo para no
 // mandar el código de una cuenta con la sesión de OTRA; el servidor igual lo
@@ -376,6 +387,54 @@ const ajustarRolInicial = async (profile: any): Promise<any> => {
   } catch { return profile; }
 };
 
+// Lo que la empresa (o el operador) llenó en el registro ANTES de irse a
+// Google o Apple: nombre legal, país de constitución, tipo de operador,
+// referido. Con correo y contraseña esto lo guardaba registerUser; desde el
+// 22 dic solo se entra con Google o Apple y la cuenta la crea el primer
+// ingreso, así que el formulario lo deja en `lincoin_registro` (válido 15
+// min) y se aplica aquí, solo a una cuenta de acceso de menos de 30 minutos.
+// Del país sale cómo se le factura (_shared/modelo-factura.ts): sin él una
+// empresa de Perú quedaba facturada como colombiana (revisión del 6 nov).
+// También queda la constancia de lo que se aceptó (términos, datos y
+// SARLAFT, con su versión): las dos pantallas lo dicen antes de continuar.
+// Una vez puesta la constancia no se vuelve a escribir nada.
+export const CLAVE_REGISTRO = 'lincoin_registro';
+const aplicarDatosRegistro = async (profile: any): Promise<any> => {
+  try {
+    if (!profile?.id) return profile;
+    const raw = (profile.raw_data && typeof profile.raw_data === 'object') ? profile.raw_data : {};
+    if (raw.aceptacionLegal) { localStorage.removeItem(CLAVE_REGISTRO); return profile; }
+    const { data: { session } } = await supabase.auth.getSession();
+    if (session?.user?.id !== profile.id) return profile;
+    const creado = Date.parse(String(session?.user?.created_at ?? profile.created_at ?? ''));
+    if (!creado || Date.now() - creado > 30 * 60_000) return profile;
+    let pista: any = null;
+    try { pista = JSON.parse(localStorage.getItem(CLAVE_REGISTRO) || 'null'); } catch { pista = null; }
+    const vigente = !!pista && Date.now() - Number(pista.at || 0) < 15 * 60_000;
+    const texto = (v: unknown, max: number) => (vigente && typeof v === 'string' ? v.trim().slice(0, max) : '');
+    const pais = texto(pista?.country, 40);
+    const nombre = texto(pista?.nombre, 120);
+    const tipoOperador = vigente && (pista?.tipoOperador === 'persona' || pista?.tipoOperador === 'empresa') ? pista.tipoOperador : null;
+    const referido = texto(pista?.referralCode, 40);
+    const nuevoRaw = {
+      ...raw,
+      aceptacionLegal: { version: VERSION_LEGAL, documentos: ['terminos', 'privacidad', 'sarlaft'], at: new Date().toISOString(), via: 'google_o_apple' },
+      ...(pais ? { companyCountry: pais } : {}),
+      ...(tipoOperador ? { tipoOperador } : {}),
+      ...(referido ? { referralCode: referido } : {}),
+    };
+    const cols: Record<string, any> = { raw_data: nuevoRaw };
+    if (nombre) cols.full_name = nombre;
+    if (pais && !profile.company_country) cols.company_country = pais;
+    const { error } = await supabase.from('users').update(cols).eq('id', profile.id);
+    // Si una columna falló (el guardia de la base, por ejemplo), al menos la
+    // constancia y los datos de raw_data quedan.
+    if (error) await supabase.from('users').update({ raw_data: nuevoRaw }).eq('id', profile.id);
+    localStorage.removeItem(CLAVE_REGISTRO);
+    return { ...profile, ...(error ? { raw_data: nuevoRaw } : cols) };
+  } catch { return profile; }
+};
+
 export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
   const { config, updateConfig } = useSystemConfig();
   const [users, setUsers] = useState<User[]>([]);
@@ -414,7 +473,9 @@ export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }
   const abrioEnlaceClave = () => {
     try { return enlaceClave.abierto || /type=recovery/.test(window.location.hash || window.location.search); } catch { return false; }
   };
-  const [isPasswordRecovery, setIsPasswordRecovery] = useState(abrioEnlaceClave);
+  // Desde el 22 dic no hay contraseñas: un enlace de recuperación viejo ya no
+  // abre la pantalla de "contraseña nueva" (ver el manejador de sesión).
+  const [isPasswordRecovery, setIsPasswordRecovery] = useState(SOLO_GOOGLE_APPLE ? false : abrioEnlaceClave);
   // Ref para poder consultarlo dentro del listener sin depender del render.
   const recoveryRef = useRef<boolean>(abrioEnlaceClave());
   useEffect(() => { recoveryRef.current = isPasswordRecovery; }, [isPasswordRecovery]);
@@ -517,6 +578,21 @@ export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
       try {
+        // Solo Google o Apple (22 dic). Una sesión abierta de otra forma
+        // —contraseña, enlace de recuperación, código o enlace al correo— se
+        // cierra aquí mismo, en este navegador, y se dice por qué. Son las de
+        // antes del cambio o las pedidas directo a Supabase con la llave
+        // pública. El servidor tampoco las atiende (_shared/ingreso.ts). El
+        // signOut va fuera del manejador: llamar a Auth desde adentro de
+        // onAuthStateChange puede trabar el candado de supabase-js.
+        if (SOLO_GOOGLE_APPLE && session?.user && (event === 'PASSWORD_RECOVERY' || sesionSinGoogleNiApple(session.access_token))) {
+          recoveryRef.current = false; setIsPasswordRecovery(false);
+          try { olvidarEnlaceClave(); } catch { /* */ }
+          setLoginError(MSG_SOLO_GOOGLE_APPLE);
+          setCurrentUser(null);
+          setTimeout(() => { supabase.auth.signOut({ scope: 'local' }).catch(() => {}); }, 0);
+          return;
+        }
         // Enlace de recuperación de contraseña abierto → mostrar la pantalla
         // para fijar la nueva clave (no entrar directo al dashboard).
         if (event === 'PASSWORD_RECOVERY') { recoveryRef.current = true; setIsPasswordRecovery(true); return; }
@@ -583,6 +659,7 @@ export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }
             // se registrara por Empresas). El portal de la pista de Google
             // decide; el servidor solo lo acepta para una cuenta recién nacida.
             profile = await ajustarRolInicial(profile);
+            profile = await aplicarDatosRegistro(profile);
             const mfaOn2 = !!(profile as any)?.raw_data?.mfaEnabled;
             let mfaOk = false; try { mfaOk = sessionStorage.getItem('mfa_ok') === '1'; } catch { /* */ }
             // La marca local no basta: la confirma el servidor contra la
@@ -677,7 +754,7 @@ export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }
               };
               await supabase.from('users').insert(newProfile);
               if (logoutCounterRef.current !== snapshotLogoutCount) return;
-              setCurrentUser(mapSupabaseUser(newProfile));
+              setCurrentUser(mapSupabaseUser(await aplicarDatosRegistro(newProfile)));
             }
           }
         } else if (event === 'SIGNED_OUT') {
@@ -1654,6 +1731,9 @@ export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }
   // `portal`: por dónde está entrando (Personas o Empresas). Solo se usa si
   // la cuenta de acceso no tiene fila de perfil y hay que crearla.
   const loginUser = async (email: string, pass?: string, captchaToken?: string, portal: 'personal' | 'business' = 'business'): Promise<User | null | 'MFA_REQUIRED'> => {
+    // Sin correo y contraseña desde el 22 dic: ninguna pantalla lo llama, y
+    // si algo viejo lo hiciera, no pide sesión a Supabase.
+    if (SOLO_GOOGLE_APPLE) { setLoginError(MSG_SOLO_GOOGLE_APPLE); return null; }
     const isSeedAdminEmail = !!SEED_ADMIN_EMAIL && email === SEED_ADMIN_EMAIL;
     // Cada login EXPLÍCITO vuelve a exigir 2FA: se borra la marca 'mfa_ok' (que
     // solo debe durar mientras la sesión ya verificada se refresca). Sin esto,
@@ -2471,16 +2551,23 @@ export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }
     return { enrolled: false };
   };
 
-  const loginWithGoogle = async (role: 'personal' | 'business' | 'contador' = 'business') => {
-    if (!isSupabaseConfigured) return;
+  const loginConProveedor = async (proveedor: ProveedorIngreso, role: 'personal' | 'business' | 'contador' = 'business'): Promise<string | null> => {
+    if (!isSupabaseConfigured) return 'Sin conexión con el servidor.';
+    setLoginError(null);
     // Persist role so it survives the OAuth redirect. Con fecha: solo vale
     // para este intento, así una pista vieja no decide el rol de otro registro.
     localStorage.setItem('cuypay_oauth_role', JSON.stringify({ role, at: Date.now() }));
-    await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: { redirectTo: window.location.origin },
-    });
+    // En el panel se vuelve a la MISMA dirección (admin.lincoin.me o la puerta
+    // de colaboradores): la sesión vive por dominio, y volver a lincoin.me
+    // dejaba la sesión en la app de clientes y el panel sin ella. Para que
+    // Supabase acepte la vuelta, la dirección tiene que estar en
+    // Authentication → URL Configuration → Redirect URLs.
+    const redirectTo = EN_PANEL ? `${window.location.origin}${window.location.pathname}` : window.location.origin;
+    const motivo = await entrarConProveedor(supabase as any, proveedor, { url: SUPABASE_URL_FOR_FN, anon: SUPABASE_ANON_FOR_FN, redirectTo });
+    if (motivo) { localStorage.removeItem('cuypay_oauth_role'); setLoginError(motivo); }
+    return motivo;
   };
+  const loginWithGoogle = async (role: 'personal' | 'business' | 'contador' = 'business') => { await loginConProveedor('google', role); };
 
   // Por qué se cerró la última sesión. Lo lee App cuando una sesión
   // desaparece estando en un panel, para decirlo en vez de mandar al inicio
@@ -2547,6 +2634,9 @@ export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }
   };
 
   const registerUser = async (data: any): Promise<{ error?: string }> => {
+    // El registro también es solo con Google o Apple (22 dic): la cuenta la
+    // crea el primer ingreso (ver el manejador de sesión).
+    if (SOLO_GOOGLE_APPLE) return { error: 'El registro con correo y contraseña ya no está habilitado. Regístrate con Google o Apple.' };
     if (!isSupabaseConfigured) {
       const id = `usr_${Math.random().toString(36).substr(2, 9)}`;
       const newUser: User = {
@@ -3299,6 +3389,8 @@ export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }
 
   const sendPasswordReset = async (email: string, captchaToken?: string) => {
     if (!isSupabaseConfigured) return;
+    // Sin contraseñas no hay nada que recuperar (22 dic).
+    if (SOLO_GOOGLE_APPLE) return;
     // redirectTo: el enlace del correo debe regresar a ESTA app para que el
     // usuario fije su nueva contraseña (si no, cae en el sitio por defecto).
     await supabase.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin, ...(captchaToken ? { captchaToken } : {}) });
@@ -3364,7 +3456,7 @@ export const DatabaseProvider: React.FC<{ children: ReactNode }> = ({ children }
 
   return (
     <DatabaseContext.Provider value={{
-      currentUser, isAuthLoading, users, transactions, syncError, registerUser, updateUserProfile, updateUserRawData, actualizarListaRaw, loginUser, loginWithGoogle, logoutUser,
+      currentUser, isAuthLoading, users, transactions, syncError, registerUser, updateUserProfile, updateUserRawData, actualizarListaRaw, loginUser, loginWithGoogle, loginConProveedor, logoutUser,
       getBalance, bumpLocalBalance, addLocalTx, getPersonalMovements, getUserNotifications, markNotificationsRead,
       mergeNotifications, deleteNotification, clearNotifications,
       requestDeposit, requestWithdrawal, performConversion, approveDeposit, rejectDeposit,

@@ -170,11 +170,11 @@ export const AdminEquipo: React.FC = () => {
                     <button
                       onClick={async () => {
                         const r = await pedirAdmin({ action: 'equipo_reenviar', id: m.id }).catch(() => null);
-                        if (r?.ok) setAviso(`Invitación reenviada a ${m.email}. El enlace para crear la contraseña vence pronto: que lo abra hoy.`);
+                        if (r?.ok) setAviso(`Invitación reenviada a ${m.email}. Entra con la cuenta de Google o Apple de ese correo.`);
                         else alert(r?.message ?? r?.error ?? 'No se pudo reenviar la invitación.');
                         cargar();
                       }}
-                      title="Manda otra vez el correo para crear la contraseña"
+                      title="Manda otra vez el correo de invitación"
                       className="text-xs font-semibold text-slate-600 hover:text-slate-900 border border-slate-300 rounded-lg px-2.5 py-1 mr-2">
                       Reenviar invitación
                     </button>

@@ -68,11 +68,18 @@ export const olvidarEnlaceClave = () => {
     try { sessionStorage.removeItem(CLAVE_ENLACE); } catch { /* */ }
 };
 
+// Desde el 22 dic se entra solo con Google o Apple: la sesión vuelve en la
+// dirección. Los dos clientes la leerían a la vez y el primero la borraría
+// de la barra; en /admin-personas la toma el cliente de Personas y en el
+// resto el de Empresas, nunca los dos.
+const EN_ADMIN_PERSONAS = typeof window !== 'undefined' && window.location.pathname.startsWith('/admin-personas');
+
 // Cliente Empresas (web) — usado por la app web actual
 export const supabase = createClient(validUrl, validKey, {
     auth: {
         persistSession: true,
         autoRefreshToken: true,
+        detectSessionInUrl: !EN_ADMIN_PERSONAS,
         lock: noLock,
     },
     global: {
@@ -101,6 +108,10 @@ if (!isSupabasePersonasConfigured) {
 const validPersonasUrl = isSupabasePersonasConfigured ? SUPABASE_PERSONAS_URL : 'https://placeholder-personas.supabase.co';
 const validPersonasKey = isSupabasePersonasConfigured ? SUPABASE_PERSONAS_ANON_KEY : 'placeholder-key-personas';
 
+// Para abrir el ingreso con Google o Apple del admin de Personas
+// (PersonasAdminLogin), que pregunta a ESTE proyecto qué proveedores tiene.
+export const personasAuth = { url: validPersonasUrl, anon: validPersonasKey };
+
 // Cliente Personas — usado por:
 //  - App móvil Android (vía Kotlin SDK con sus propias credenciales)
 //  - Panel de admin de Personas en /admin-personas
@@ -109,6 +120,7 @@ export const supabasePersonas = createClient(validPersonasUrl, validPersonasKey,
         persistSession: true,
         autoRefreshToken: true,
         storageKey: 'lincoin-personas-auth', // separa la sesión del cliente principal
+        detectSessionInUrl: EN_ADMIN_PERSONAS,
         lock: noLock,
     },
     global: {

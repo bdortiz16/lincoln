@@ -915,7 +915,7 @@ export const AdminClientes: React.FC<{
             )}
             {mfaReset.err && <p style={{ fontSize: 12, color: C.red, margin: '10px 0 0', lineHeight: 1.5 }}>{mfaReset.err}</p>}
             <p style={{ fontSize: 11, color: C.dim, margin: '12px 0 0', lineHeight: 1.5 }}>
-              Al restablecerlo, el cliente entra con su contraseña y el código del correo, y le avisamos por correo. Para volver a enviar dinero tiene que activar el 2FA de nuevo.
+              Al restablecerlo, el cliente entra con Google o Apple, y le avisamos por correo. Para volver a enviar dinero tiene que activar el 2FA de nuevo.
             </p>
             <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
               <button disabled={mfaReset.busy} onClick={() => setMfaReset(null)}
@@ -944,7 +944,7 @@ export const AdminClientes: React.FC<{
                   if (!r?.ok) { setMfaReset(m => m && { ...m, busy: false, err: r?.error ?? 'No se pudo restablecer.' }); return; }
                   setMfaReset(null);
                   await refreshData?.();
-                  showToast?.('2FA restablecido. El cliente ya puede entrar con su contraseña y el código del correo.', 8000);
+                  showToast?.('2FA restablecido. El cliente ya puede entrar con Google o Apple.', 8000);
                 }}
                 style={{ flex: 1, height: 44, borderRadius: 9, fontFamily: FONT, fontSize: 13, fontWeight: 700, background: 'transparent', border: '1px solid rgba(248,113,113,0.4)', color: C.red, cursor: mfaReset.busy ? 'default' : 'pointer', opacity: mfaReset.busy || (mfaReset.paso === 'codigo' && mfaReset.codigo.length !== 6) ? 0.5 : 1 }}>
                 {mfaReset.busy ? 'Un momento…' : mfaReset.paso === 'enviar' ? 'Enviar código al titular' : 'Restablecer'}
@@ -1240,10 +1240,8 @@ const Resumen: React.FC<any> = ({ sel, movs, saldo, totalUsd, alternar, bloquead
             })}
             <ModeloFactura userId={sel.id} m={modeloCli} error={modeloErr} onCambio={setModeloCli} showToast={showToast} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 6 }}>
-              <button
-                onClick={() => showToast?.('Todavía no está conectado: el restablecimiento hay que hacerlo desde soporte.', 7000)}
-                title="Aún no conectado"
-                style={{ ...btnSec, opacity: 0.55 }}>Restablecer contraseña · pronto</button>
+              {/* «Restablecer contraseña · pronto» se quitó el 22 dic: desde ese día
+                  se entra solo con Google o Apple y no hay contraseñas. */}
               <button
                 onClick={() => {
                   setEscrito('');
