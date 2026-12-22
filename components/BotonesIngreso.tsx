@@ -79,10 +79,10 @@ export const BotonesIngreso: React.FC<{
         </p>
       )}
       {nota && (
+        // 22 dic, el dueño: la explicación de cómo crear una cuenta de Google
+        // con otro correo y lo de "Compartir mi correo" en Apple sobraba.
         <p style={{ margin: '4px 0 0', fontSize: 12, lineHeight: 1.55, color: '#878E88' }}>
-          Usa la cuenta de Google o de Apple de tu correo. ¿Tu correo no es de Gmail? Puedes{' '}
-          <a href="https://accounts.google.com/signup" target="_blank" rel="noopener noreferrer" style={{ color: '#F4F4F2', textDecoration: 'underline' }}>crear una cuenta de Google con él</a>{' '}
-          («Usar mi dirección de correo electrónico actual»). Con Apple, elige «Compartir mi correo»: si lo ocultas, entras a una cuenta nueva y no a la tuya.
+          Usa la cuenta de Google o de Apple de tu correo.
         </p>
       )}
     </div>
