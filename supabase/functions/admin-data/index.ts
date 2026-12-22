@@ -2215,6 +2215,7 @@ const PERMISO_DE_ACCION: Record<string, string | string[]> = {
   contabilidad_resumen: ['plata.ver', 'fn.contabilidad'],
   contabilidad_cliente: ['plata.ver', 'fn.contabilidad'],
   contabilidad_rechazados: ['plata.ver', 'fn.contabilidad'],
+  contabilidad_facturas_cliente: ['plata.ver', 'fn.contabilidad'],
   contabilidad_vincular_ajuste: ['plata.mover', 'fn.contabilidad'],
   contabilidad_corregir_venta: ['plata.mover', 'fn.contabilidad'],
   // Cómo se le factura a un cliente (Colombia diaria / exterior por movimiento).
@@ -5986,6 +5987,53 @@ Deno.serve(async (req: Request) => {
           meses, clientes, facturas: estados,
           ...(delCliente ? { cliente: clientes.find(c => c.userId === String(body.userId)) ?? clientes[0] ?? null, ids, detalle: detalle.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))) } : {}),
         })
+      }
+
+      // ── Facturas que emitió la empresa (su propio Siigo) ───────────
+      // 22 dic, el dueño en Contabilidad → Excel: "que estén las columnas de
+      // las facturas que emitió cada empresa". Cada movimiento de un cliente
+      // tiene su comprobante (comprobantes) y, si su facturación está
+      // activa, la factura que la empresa emitió por él en su Siigo:
+      // factura de venta (FV) o documento soporte (DS), con número, estado,
+      // CUFE y lo que contestó la DIAN. Hasta hoy el Excel solo traía las
+      // facturas de Lincoin (facturas_lincoin). Solo lee; el Excel las cruza
+      // con los movimientos del período por transaction_id.
+      if (body.action === 'contabilidad_facturas_cliente') {
+        const uid = String(body.userId ?? '')
+        if (!/^[0-9a-f-]{36}$/i.test(uid)) return json({ error: 'userId inválido' }, 400)
+        const accF: Acceso = auth.acceso ?? { rol: 'lectura', paises: [], todosLosPaises: false }
+        // Las filas duplicadas del mismo correo son la misma empresa (como en
+        // movimientos_cliente).
+        let ids: string[] = [uid]
+        const { data: yo } = await db.from('users').select('email').eq('id', uid).maybeSingle()
+        if ((yo as any)?.email) {
+          const { data: hermanos } = await db.from('users').select('id').eq('email', (yo as any).email)
+          if (Array.isArray(hermanos) && hermanos.length) ids = Array.from(new Set([uid, ...hermanos.map((h: any) => String(h.id))]))
+        }
+        const COLS = 'transaction_id, numero, tipo, monto, moneda, contraparte, emitido_at, factura_estado, factura_numero, factura_tipo, factura_at, factura_cufe, factura_error, dian:factura_detalle->>dian, emisora:factura_detalle->emisora->>nombre'
+        const COLS_MIN = 'transaction_id, numero, tipo, monto, moneda, contraparte, emitido_at, factura_estado, factura_numero, factura_cufe, factura_error'
+        const filasF: any[] = []
+        let truncadoF = false
+        let cols = COLS
+        for (let off = 0; off < 20000; off += 1000) {
+          let { data, error } = await db.from('comprobantes').select(cols).in('user_id', ids).order('folio', { ascending: true }).range(off, off + 999)
+          // Una columna que falte en esta base (factura_tipo, factura_at) no
+          // deja el Excel sin facturas: se piden las que siempre existen.
+          if (error && cols === COLS) { cols = COLS_MIN; ({ data, error } = await db.from('comprobantes').select(cols).in('user_id', ids).order('folio', { ascending: true }).range(off, off + 999)) }
+          if (error) return json({ error: `No se pudieron leer las facturas de la empresa: ${error.message}` }, 500)
+          filasF.push(...((data ?? []) as any[]))
+          if (!data || data.length < 1000) break
+          if (off + 1000 >= 20000) truncadoF = true
+        }
+        const facturas = filasF
+          .filter(c => accF.todosLosPaises || visibleEnPais(paisDeMovimiento({ currency: c.moneda, raw_data: {} }), accF))
+          .map(c => ({
+            transactionId: String(c.transaction_id), comprobante: c.numero ?? null, tipoMovimiento: c.tipo ?? null,
+            monto: c.monto ?? null, moneda: c.moneda ?? null, contraparte: c.contraparte ?? null, emitidoAt: c.emitido_at ?? null,
+            estado: c.factura_estado ?? null, numero: c.factura_numero ?? null, tipo: c.factura_tipo ?? null, at: c.factura_at ?? null,
+            cufe: c.factura_cufe ?? null, error: c.factura_error ?? null, dian: c.dian ?? null, emisora: c.emisora ?? null,
+          }))
+        return json({ ok: true, truncado: truncadoF, facturas })
       }
 
       // ── Rechazados con factura ─────────────────────────────────────

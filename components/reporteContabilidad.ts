@@ -128,6 +128,9 @@ type DatosCliente = {
   detalle: any[];
   movs: any[];
   movsTruncado: boolean;
+  /** Las facturas que emitió la empresa en su Siigo por sus movimientos del
+   *  período (comprobantes), con la fecha del movimiento. */
+  facturasEmp: any[];
   errores: string[];
 };
 
@@ -139,23 +142,38 @@ const mapearMov = (t: any) => ({
 
 async function leerCliente(base: any, desde?: string, hasta?: string): Promise<DatosCliente> {
   const errores: string[] = [];
-  const [det, mov] = await Promise.all([
+  const [det, mov, fac] = await Promise.all([
     pedirAdmin({ action: 'contabilidad_cliente', userId: base.userId, ...(desde ? { desde } : {}), ...(hasta ? { hasta } : {}) }).catch((e: any) => ({ error: String(e?.message ?? e) })),
     pedirAdmin({ action: 'movimientos_cliente', userId: base.userId }).catch((e: any) => ({ error: String(e?.message ?? e) })),
+    // Las facturas que la empresa emitió en su Siigo (22 dic). Si no se
+    // pueden leer, el archivo sale igual y lo dice en Anotaciones.
+    pedirAdmin({ action: 'contabilidad_facturas_cliente', userId: base.userId }).catch((e: any) => ({ error: String(e?.message ?? e) })),
   ]);
   if (!det?.ok) errores.push(`No se pudo leer el detalle contable: ${det?.error ?? 'sin respuesta'}. Los totales de esta hoja son los del resumen.`);
   if (!mov?.ok) errores.push(`No se pudieron leer los movimientos de la cuenta: ${mov?.error ?? 'sin respuesta'}.`);
+  if (!fac?.ok) errores.push(`No se pudieron leer las facturas que emitió la empresa: ${fac?.error ?? 'sin respuesta'}. Las columnas de su factura salen vacías.`);
+  else if (fac.truncado) errores.push('La empresa tiene más de 20.000 comprobantes: las facturas más nuevas pueden faltar.');
+  const facturaDe = new Map<string, any>();
+  if (fac?.ok && Array.isArray(fac.facturas)) for (const f of fac.facturas) facturaDe.set(String(f.transactionId), f);
   const dentro = (iso: string) => (!desde || iso >= desde) && (!hasta || iso < hasta);
   const movs = mov?.ok && Array.isArray(mov.transactions)
     ? mov.transactions.filter((t: any) => dentro(String(t.created_at ?? ''))).map(mapearMov)
+      .map((t: any) => ({ ...t, facturaEmpresa: facturaDe.get(String(t.id)) ?? null }))
       .sort((a: any, b: any) => String(b.created_at).localeCompare(String(a.created_at)))
     : [];
+  // Las facturas del período: las de sus movimientos del período, con la
+  // fecha del movimiento (la del Excel). Sin estado o "no aplica" no es una
+  // factura: el comprobante existe, la factura no.
+  const facturasEmp = movs
+    .filter((t: any) => t.facturaEmpresa && t.facturaEmpresa.estado && t.facturaEmpresa.estado !== 'omitida')
+    .map((t: any) => ({ ...t.facturaEmpresa, movimientoAt: t.created_at, tipoMov: t.type }));
   return {
     base,
     c: det?.ok && det.cliente ? { ...base, ...det.cliente, nombre: base.nombre, documento: base.documento ?? det.cliente.documento, email: base.email ?? det.cliente.email } : base,
     detalle: det?.ok && Array.isArray(det.detalle) ? det.detalle : [],
     movs,
     movsTruncado: mov?.truncado === true,
+    facturasEmp,
     errores,
   };
 }
@@ -325,8 +343,8 @@ function hojaCliente(dc: DatosCliente, periodoTxt: string, alertas: string[]): H
     ['Ganancias', n0(k.gananciaCop), 'kpiCop'],
     ['Pérdidas', n0(k.perdidaCop), 'kpiCop'],
     ['Operaciones en pérdida', n0(k.enPerdida), 'kpiEntero'],
-    ['Facturas emitidas', n0(k.facturadas), 'kpiEntero'],
-    ['Facturado (COP)', n0(k.facturadoCop), 'kpiCop'],
+    ['Facturas de Lincoin emitidas', n0(k.facturadas), 'kpiEntero'],
+    ['Facturado por Lincoin (COP)', n0(k.facturadoCop), 'kpiCop'],
     ['Por facturar', n0(k.porFacturar), 'kpiEntero'],
     ['Facturas con error', n0(k.facturasConError), 'kpiEntero'],
     ['Ajustes sin vincular', n0(k.ajustes), 'kpiEntero'],
@@ -335,6 +353,7 @@ function hojaCliente(dc: DatosCliente, periodoTxt: string, alertas: string[]): H
   L.seccion('Movimientos de la cuenta en el período', 2);
   L.indicadores([
     ['Movimientos', dc.movs.length, 'kpiEntero'],
+    ['Facturas que emitió la empresa', dc.facturasEmp.filter(validaEmp).length, 'kpiEntero'],
     ['Entradas completadas (COP)', entradas, 'kpiCop'],
     ['Salidas completadas (COP)', salidas, 'kpiCop'],
     ['Comisiones cobradas (COP)', comisiones, 'kpiCop'],
@@ -450,22 +469,45 @@ function hojaCliente(dc: DatosCliente, periodoTxt: string, alertas: string[]): H
     nombre: String(k.nombre ?? 'Cliente'),
     filas: L.filas, combinar: L.combinar, altos: L.altos, graficos: L.graficos,
     cabecera: null, fijar: 3, color: VERDE, imprimirAncho: true,
-    anchos: [30, 24, 16, 18, 14, 14, 13, 16, 13, 16, 14, 14, 16, 18, 18, 14, 54, 38],
+    anchos: [30, 24, 16, 18, 14, 14, 13, 16, 13, 16, 14, 14, 16, 18, 18, 14, 54, 38, 18, 16, 12, 40, 38],
   };
 }
 
 // ── Movimientos: una fila por movimiento ──
-const COLS_MOVS = ['Fecha', 'Tipo', 'Dirección', 'Estado', 'Moneda / riel', 'Monto', 'Comisión', 'Beneficiario / contraparte', 'Documento', 'Banco / método', 'Cuenta / llave', 'Motivo del envío', 'Motivo del rechazo', 'Referencia del proveedor', 'Descripción', 'Id'];
-const ESTILOS_MOVS: Estilo[] = ['fechaHora', 'texto', 'texto', 'texto', 'texto', 'usd', 'usd', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto'];
-const filaMov = (t: any): any[] => [
-  fechaDe(t), TIPOS[txt(t.type)] ?? txt(t.type), direccionDe(t), txt(t.status), monedaAdmin(t),
-  num(t.amount), num(t.feeCop ?? t.fee),
-  txt(t.beneficiary ?? t.recipient?.holderName ?? t.recipientName ?? t.counterparty),
-  txt(t.documentNumber ?? t.recipient?.documentNumber),
-  txt(t.bank), txt(t.account ?? t.recipient?.key ?? t.recipient?.accountNumber),
-  txt(t.motivoTexto ?? t.reason), txt(t.providerError ?? t.errorMessage),
-  txt(t.providerRef ?? t.reference ?? t.txHash), txt(t.title), txt(t.id),
-];
+// 22 dic: con la factura que la EMPRESA emitió por el movimiento en su
+// Siigo (comprobantes), además de su comprobante. Las de Lincoin van en
+// Operaciones y en las hojas de facturación.
+const COLS_MOVS = ['Fecha', 'Tipo', 'Dirección', 'Estado', 'Moneda / riel', 'Monto', 'Comisión', 'Beneficiario / contraparte', 'Documento', 'Banco / método', 'Cuenta / llave', 'Motivo del envío', 'Motivo del rechazo', 'Referencia del proveedor', 'Descripción',
+  'Comprobante', 'Factura de la empresa', 'Nº factura de la empresa', 'Tipo de documento', 'Fecha de la factura', 'DIAN', 'CUFE', 'Id'];
+const ESTILOS_MOVS: Estilo[] = ['fechaHora', 'texto', 'texto', 'texto', 'texto', 'usd', 'usd', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto', 'texto',
+  'texto', 'texto', 'texto', 'texto', 'fechaHora', 'texto', 'texto', 'texto'];
+
+// Cómo se lee la factura de la empresa (comprobantes.factura_*).
+const ESTADO_FACTURA_EMP: Record<string, string> = {
+  emitida: 'Emitida', emitiendo: 'Emitiendo (verificar en Siigo)', por_confirmar: 'Por confirmar en Siigo', pendiente: 'Pendiente', en_cola: 'En cola',
+  error: 'Error', anulada: 'Anulada', restringida: 'Restringida (no se factura)', omitida: 'No aplica',
+};
+const TIPO_FACTURA_EMP: Record<string, string> = { FV: 'Factura de venta', DS: 'Documento soporte' };
+const dianDe = (f: any): string => !f || f.estado !== 'emitida' ? '' : f.dian === 'rechazada' ? 'Rechazada' : f.dian === 'sin_enviar' ? 'Sin enviar' : 'Enviada';
+// Una factura de la empresa que vale: emitida y no rechazada por la DIAN.
+const validaEmp = (f: any): boolean => f?.estado === 'emitida' && f?.dian !== 'rechazada';
+const estadoFacturaEmp = (f: any): string => f?.estado ? (ESTADO_FACTURA_EMP[f.estado] ?? f.estado) : '';
+const tipoFacturaEmp = (f: any): string => f?.tipo ? (TIPO_FACTURA_EMP[f.tipo] ?? f.tipo) : '';
+
+const filaMov = (t: any): any[] => {
+  const f = t.facturaEmpresa;
+  return [
+    fechaDe(t), TIPOS[txt(t.type)] ?? txt(t.type), direccionDe(t), txt(t.status), monedaAdmin(t),
+    num(t.amount), num(t.feeCop ?? t.fee),
+    txt(t.beneficiary ?? t.recipient?.holderName ?? t.recipientName ?? t.counterparty),
+    txt(t.documentNumber ?? t.recipient?.documentNumber),
+    txt(t.bank), txt(t.account ?? t.recipient?.key ?? t.recipient?.accountNumber),
+    txt(t.motivoTexto ?? t.reason), txt(t.providerError ?? t.errorMessage),
+    txt(t.providerRef ?? t.reference ?? t.txHash), txt(t.title),
+    txt(f?.comprobante), estadoFacturaEmp(f), txt(f?.numero), tipoFacturaEmp(f), aFecha(f?.at), dianDe(f), txt(f?.cufe),
+    txt(t.id),
+  ];
+};
 
 // Anotaciones de un cliente: lo que hay que mirar, en una línea cada cosa.
 function alertasDe(dc: DatosCliente): { tipo: string; detalle: string; monto: number | null }[] {
@@ -565,8 +607,9 @@ export async function armarReporteContabilidad(o: OpcionesReporte): Promise<{ ho
     ['Pérdidas', T('perdidaCop'), 'kpiCop'],
     ['Operaciones en pérdida', T('enPerdida'), 'kpiEntero'],
     ['Utilidad estimada (mesa OTC)', T('utilidadEstimada'), 'kpiCop'],
-    ['Facturas emitidas', T('facturadas'), 'kpiEntero'],
-    ['Facturado (COP)', T('facturadoCop'), 'kpiCop'],
+    ['Facturas de Lincoin emitidas', T('facturadas'), 'kpiEntero'],
+    ['Facturado por Lincoin (COP)', T('facturadoCop'), 'kpiCop'],
+    ['Facturas emitidas por las empresas', datos.reduce((s, d) => s + d.facturasEmp.filter(validaEmp).length, 0), 'kpiEntero'],
     ['Por facturar', T('porFacturar'), 'kpiEntero'],
     ['Facturas con error', T('facturasConError'), 'kpiEntero'],
     ['Ajustes sin vincular', T('ajustes'), 'kpiEntero'],
@@ -667,6 +710,7 @@ export async function armarReporteContabilidad(o: OpcionesReporte): Promise<{ ho
     ['Utilidad estimada', 'Calculada con la tasa de la mesa OTC porque la operación no guardó la suya.'],
     ['Facturación Colombia', 'Empresas de Colombia: una factura por cliente y por día, emitida el día siguiente con todo lo que movió (terceros + comisión con IVA). Hoja «Facturas diarias (Colombia)».'],
     ['Facturación exterior', 'Empresas de otros países: una factura por cada movimiento, ya emitida por Lincoin. Hoja «Exterior por movimiento».'],
+    ['Facturas de las empresas', 'Las que cada empresa emitió en su propio Siigo por sus movimientos (factura de venta o documento soporte), con número, estado, DIAN y CUFE. Hoja «Facturas de las empresas» y columnas en «Movimientos».'],
     ['Movimientos de la cuenta', 'Envíos, pagos, retiros, cargues y conversiones de la cuenta en el período. Lo rechazado o fallido no movió plata.'],
     ['Fechas', 'En la hora del computador que descargó el archivo. Los meses y días de los totales son los de Colombia.'],
   ]) {
@@ -765,6 +809,41 @@ export async function armarReporteContabilidad(o: OpcionesReporte): Promise<{ ho
       { etiqueta: 'Total', columnas: new Map([[5, suma('totalCop', filasExt.reduce((s, f) => s + n0((f[5] as any).v), 0))], [6, suma('totalCop', filasExt.reduce((s, f) => s + n0((f[6] as any).v), 0))], [7, suma('totalCop', filasExt.reduce((s, f) => s + n0((f[7] as any).v), 0))]]) });
   } else X.parrafo('Ningún cliente del exterior con operaciones en el período.', 'nota', 6);
 
+  // ── Facturas de las empresas (22 dic) ──
+  // Las que cada empresa emitió en SU Siigo por sus movimientos (comprobantes):
+  // factura de venta cuando le pagan, documento soporte cuando paga. Pedido
+  // del dueño: "que estén las columnas de las facturas que emitió cada
+  // empresa". Primero un resumen por empresa y luego una por una.
+  const F = new Lienzo();
+  F.encabezado('Facturas que emitieron las empresas', periodoTxt);
+  F.parrafo('Las facturas que cada empresa emitió en su propio Siigo por sus movimientos del período: factura de venta cuando le pagan, documento soporte cuando paga. No son facturas de Lincoin (esas están en «Facturas diarias (Colombia)» y «Exterior por movimiento»). La fecha del período es la del movimiento. DIAN: Enviada, Sin enviar (Siigo no la mandó todavía) o Rechazada (no vale).', 'nota', 10, 150);
+  const esCopF = (f: any) => /^COP/i.test(String(f?.moneda ?? 'COP'));
+  const conFact = datos.filter(d => d.facturasEmp.length);
+  if (conFact.length) {
+    F.seccion('Por empresa', 9);
+    const filasRes = conFact.map(d => {
+      const fs = d.facturasEmp;
+      // Emitidas = válidas: una rechazada por la DIAN nunca valió y va aparte.
+      const em = fs.filter(validaEmp);
+      return [c(d.c.nombre, 'texto'), c(d.c.documento ?? '', 'texto'), c(em.length, 'entero'),
+        c(em.filter(esCopF).reduce((x, f) => x + n0(f.monto), 0), 'cop'),
+        c(fs.filter(f => f.estado === 'emitida' && f.dian === 'rechazada').length, 'entero'), c(em.filter(f => f.dian === 'sin_enviar').length, 'entero'),
+        c(fs.filter(f => f.estado === 'anulada').length, 'entero'), c(fs.filter(f => f.estado === 'error').length, 'entero'),
+        c(fs.filter(f => !['emitida', 'anulada', 'error'].includes(String(f.estado))).length, 'entero')];
+    });
+    const totalCol = (i: number) => filasRes.reduce((x, f) => x + n0((f[i] as any).v), 0);
+    tabla(F, ['Empresa', 'NIT / documento', 'Emitidas (válidas)', 'Monto emitido COP', 'Rechazadas por la DIAN', 'Sin enviar a la DIAN', 'Anuladas', 'Con error', 'Otras (en curso, restringidas…)'], filasRes,
+      { etiqueta: 'Total', columnas: new Map([[2, suma('totalEntero', totalCol(2))], [3, suma('totalCop', totalCol(3))], [4, suma('totalEntero', totalCol(4))], [5, suma('totalEntero', totalCol(5))], [6, suma('totalEntero', totalCol(6))], [7, suma('totalEntero', totalCol(7))], [8, suma('totalEntero', totalCol(8))]]) });
+    F.seccion('Una por una', 16);
+    const filasF = conFact.flatMap(d => [...d.facturasEmp]
+      .sort((a, b) => String(a.movimientoAt).localeCompare(String(b.movimientoAt)))
+      .map(f => [c(d.c.nombre, 'texto'), c(d.c.documento ?? '', 'texto'), c(aFecha(f.movimientoAt), 'fechaHora'), c(aFecha(f.at), 'fechaHora'),
+        c(tipoFacturaEmp(f), 'texto'), c(txt(f.numero), 'texto'), c(estadoFacturaEmp(f), 'texto'), c(dianDe(f), 'texto'),
+        c(txt(f.contraparte), 'texto'), c(num(f.monto), esCopF(f) ? 'cop' : 'usd'), c(txt(f.moneda), 'texto'), c(txt(f.comprobante), 'texto'),
+        c(TIPOS[txt(f.tipoMov)] ?? txt(f.tipoMov), 'texto'), c(txt(f.cufe), 'texto'), c(txt(f.error), 'textoAjustado'), c(txt(f.transactionId), 'texto')]));
+    tabla(F, ['Empresa', 'NIT / documento', 'Fecha del movimiento', 'Fecha de la factura', 'Tipo de documento', 'Nº factura', 'Estado', 'DIAN', 'Tercero', 'Monto', 'Moneda', 'Comprobante', 'Movimiento', 'CUFE', 'Error', 'Id del movimiento'], filasF);
+  } else F.parrafo('Ninguna empresa emitió facturas por sus movimientos en el período (o su facturación no está activa).', 'nota', 6);
+
   // ── Movimientos (todos) ──
   const filasMovs = movsTodos.map(({ t, d }) => [c(d.c.nombre, 'texto'), ...filaMov(t).map((v, i) => c(v, ESTILOS_MOVS[i]))]);
   const hojaMovs: Hoja = {
@@ -772,7 +851,7 @@ export async function armarReporteContabilidad(o: OpcionesReporte): Promise<{ ho
     filas: [['Cliente', ...COLS_MOVS].map(h => c(h, 'th')), ...filasMovs],
     filtro: filasMovs.length ? `A1:${refCelda(COLS_MOVS.length, filasMovs.length)}` : null,
     altos: { 0: 30 },
-    anchos: [28, 18, 20, 11, 12, 24, 16, 12, 30, 16, 22, 22, 24, 30, 30, 30, 38],
+    anchos: [28, 18, 20, 11, 12, 24, 16, 12, 30, 16, 22, 22, 24, 30, 30, 30, 14, 22, 18, 18, 18, 12, 40, 38],
   };
 
   const hojas: Hoja[] = [
@@ -781,6 +860,7 @@ export async function armarReporteContabilidad(o: OpcionesReporte): Promise<{ ho
     { nombre: 'Anotaciones', filas: A.filas, combinar: A.combinar, altos: A.altos, cabecera: null, fijar: 3, color: 'B45309', imprimirAncho: true, anchos: [30, 28, 90, 16, 12] },
     { nombre: 'Facturas diarias (Colombia)', filas: D.filas, combinar: D.combinar, altos: D.altos, cabecera: null, fijar: 3, color: '22A35C', imprimirAncho: true, anchos: [30, 18, 16, 13, 18, 22, 18, 22, 16, 50] },
     { nombre: 'Exterior por movimiento', filas: X.filas, combinar: X.combinar, altos: X.altos, cabecera: null, fijar: 3, color: '2775CA', imprimirAncho: true, anchos: [30, 14, 18, 18, 20, 18, 18, 18, 18, 16, 38] },
+    { nombre: 'Facturas de las empresas', filas: F.filas, combinar: F.combinar, altos: F.altos, cabecera: null, fijar: 3, color: '6D28D9', imprimirAncho: true, anchos: [30, 18, 18, 18, 18, 18, 22, 22, 28, 16, 10, 14, 16, 34, 40, 38] },
     hojaOps,
     hojaMovs,
     ...datos.map((d, i) => hojaCliente(d, periodoTxt, alertas[i].map(x => `${x.tipo}: ${x.detalle}`))),
