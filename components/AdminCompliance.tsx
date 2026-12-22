@@ -242,6 +242,7 @@ export const AdminCompliance: React.FC = () => {
     sin_cambio: 'Sarblock no aceptó el reintento y esta ficha ya usó sus consultas nuevas. Revísala a mano y apruébala o mantenla bloqueada.',
     cerrada: 'La consulta ya terminó y se actualizó el resultado. Revísalo y decide.',
     sigue_consultando: 'Revisado: Sarblock todavía está consultando, no ha terminado. No se gastó crédito. El sistema vuelve a revisar solo cada 5 min.',
+    limitado: 'Sarblock está limitando las consultas en este momento y no se pudo leer el resultado. Inténtalo de nuevo en 2 minutos.',
   };
   const reintentarPegada = async (c: any) => {
     const r: any = await llamarFuncion('sarblock', { action: 'reintentar_fuente', userId: c.userId, documento: c.documento }).catch(() => null);
@@ -293,7 +294,7 @@ export const AdminCompliance: React.FC = () => {
         if (a?.ok) cargar();
         return;
       }
-      avisar(c, { ok: !!r?.ok && r?.resultado !== 'sin_cambio', texto: r?.ok ? (TEXTO_REINTENTO[r.resultado] ?? 'Reintento enviado.') : (r?.error ?? 'No se pudo reintentar.') });
+      avisar(c, { ok: !!r?.ok && r?.resultado !== 'sin_cambio' && r?.resultado !== 'limitado', texto: r?.ok ? (TEXTO_REINTENTO[r.resultado] ?? 'Reintento enviado.') : (r?.error ?? 'No se pudo reintentar.') });
       if (r?.ok) cargar();
       return;
     }

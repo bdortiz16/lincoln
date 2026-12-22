@@ -565,12 +565,18 @@ const estable = (v: unknown): string => JSON.stringify(v, (_k, x) =>
   x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : x)
 // soloCheck: lo pide el callback de Sarblock para UN check — se lee ya,
 // aunque le tocara esperar, y no se recorre nada más (Sarblock corta a 8 s).
-async function recoger(uid: string, soloCheck?: string) {
+// manual: lo pide una persona (el botón «Revisar si ya terminó») o el aviso
+// de Sarblock por ese check. No espera la pausa: la pausa existe justo para
+// guardarle el cupo a lo que pide una persona. Antes la respetaba y la
+// pantalla decía «Sarblock todavía está consultando» sin haber leído nada
+// (22 dic, NIT 901629491: el check terminó a los 65 s y ocho intentos a
+// mano en una hora no lo cerraron).
+async function recoger(uid: string, soloCheck?: string, manual = false) {
   // En pausa por el cupo, lo automático espera a la próxima vuelta.
-  if (await enPausa()) return { ok: true, cerrados: 0, reintentados: 0, pausado: true }
+  if (!manual && await enPausa()) return { ok: true, cerrados: 0, reintentados: 0, pausado: true }
   const raw = await leerRaw(uid)
   const fichas: Record<string, any> = raw?.tusdatos?.beneficiarios ?? {}
-  let cerrados = 0, reintentados = 0
+  let cerrados = 0, reintentados = 0, limitado = false
   for (const [doc, f] of Object.entries(fichas)) {
     if (soloCheck && String(f?.jobid ?? '') !== soloCheck) continue
     // Una ficha juzgada con una versión anterior de la matriz se vuelve a
@@ -634,11 +640,18 @@ async function recoger(uid: string, soloCheck?: string) {
       await alCerrarAml(uid, doc, nueva)
       cerrados++
     } catch (e) {
-      if (e instanceof ErrorSarblock && e.status === 429) break   // la próxima vuelta
+      // Sarblock limitó las llamadas (429): la próxima vuelta. Queda en
+      // auditoría: antes se cortaba sin rastro y no se sabía cuántas veces
+      // el límite frenaba la lectura de resultados.
+      if (esLimite(e)) {
+        limitado = true
+        await auditar('sarblock.limite_429', { userId: uid, documento: doc, checkId: f.jobid ?? null, accion: accionEnCurso || null, manual })
+        break
+      }
       await auditar('sarblock.lectura_fallida', { userId: uid, documento: doc, motivo: String((e as Error)?.message ?? e).slice(0, 300) })
     }
   }
-  return { ok: true, cerrados, reintentados }
+  return { ok: true, cerrados, reintentados, ...(limitado ? { limitado: true } : {}) }
 }
 
 // ── Cartera en Sarblock (cartera.ts) ────────────────────────────────────
@@ -956,7 +969,7 @@ async function risk(req: Request, yo: Yo, uid: string, accion: string, body: Rec
         // buscar el resultado de la que ya salió.
         const enVuelo = benefs[base]
         if (enVuelo?.proveedor === 'sarblock' && enVuelo?.jobid && enVuelo?.estado === 'procesando') {
-          const rr: any = await recoger(uid, String(enVuelo.jobid)).catch(() => null)
+          const rr: any = await recoger(uid, String(enVuelo.jobid), true).catch(() => null)
           const emp0 = await empresaDe(uid)
           return { ok: true, enCurso: true, checkId: String(enVuelo.jobid), cerrada: Number(rr?.cerrados ?? 0) > 0, cuenta: uid, cuentaNombre: emp0.nombre || null }
         }
@@ -1396,7 +1409,7 @@ async function callbackSarblock(req: Request): Promise<Response> {
     .filter('metadata->>checkId', 'eq', checkId).order('created_at', { ascending: false }).limit(1).maybeSingle()
   const uid = String((fila as any)?.metadata?.userId ?? '')
   let r: any = null
-  if (uid) { try { r = await recoger(uid, checkId) } catch (e) { console.warn('[sarblock] callback', String((e as Error)?.message ?? e)) } }
+  if (uid) { try { r = await recoger(uid, checkId, true) } catch (e) { console.warn('[sarblock] callback', String((e as Error)?.message ?? e)) } }
   await auditar('sarblock.callback', { checkId, evento: req.headers.get('x-sarblock-event'), entrega: req.headers.get('x-sarblock-delivery-id'), aggregateOutcome: ev.aggregateOutcome ?? null, userId: uid || null, cerrados: r?.cerrados ?? null })
   return json({ ok: true })
 }
@@ -1420,7 +1433,12 @@ Deno.serve(async (req) => {
       if (!yo.servicio && !(await traeSecretoDeLaBase(req, db))) return json({ error: 'No autorizado' }, 401)
       const c = await leerConfig()
       if (!c.activo) return json({ ok: true, omitido: 'apagado' })
-      if (await enPausa()) return json({ ok: true, omitido: 'pausa por el cupo de Sarblock' })
+      // Que la pausa por el límite de Sarblock (429) frene el barrido queda
+      // en auditoría (22 dic): sin esto no se sabía qué tan seguido pasaba.
+      if (await enPausa()) {
+        await auditar('sarblock.barrido_frenado', { motivo: 'pausa', hasta: new Date(await pausadoHasta()).toISOString() })
+        return json({ ok: true, omitido: 'pausa por el cupo de Sarblock' })
+      }
       const desde = new Date(Date.now() - 24 * 3600_000).toISOString()
       const { data: filas } = await db.from('audit_log').select('metadata')
         .in('action', ['sarblock.lanzado', 'sarblock.consulta']).gte('created_at', desde).order('created_at', { ascending: false }).limit(1000)
@@ -1433,11 +1451,16 @@ Deno.serve(async (req) => {
         ...((conPendiente ?? []) as any[]).map(u => String(u?.id ?? '')),
       ].filter(Boolean))].slice(0, 40)
       const inicio = Date.now()
-      let cerrados = 0
+      let cerrados = 0, frenadas = 0
       for (const cu of cuentas) {
         if (Date.now() - inicio > 110_000) break
-        try { cerrados += (await recoger(cu)).cerrados } catch (e) { console.warn('[sarblock] barrido', cu, String((e as Error)?.message ?? e)) }
+        try {
+          const r: any = await recoger(cu)
+          cerrados += r.cerrados
+          if (r.pausado || r.limitado) frenadas++
+        } catch (e) { console.warn('[sarblock] barrido', cu, String((e as Error)?.message ?? e)) }
       }
+      if (frenadas) await auditar('sarblock.barrido_frenado', { motivo: 'limite_429', cuentasFrenadas: frenadas, cuentas: cuentas.length, cerrados })
       let riskCerradas = 0
       try { riskCerradas = await cerrarRiskAtascadas(inicio + 120_000) } catch (e) { console.warn('[sarblock] barrido risk', String((e as Error)?.message ?? e)) }
       let riskCompletadas = 0
@@ -1457,7 +1480,7 @@ Deno.serve(async (req) => {
           if (await rejuzgarDocumento(String(v.doc_type), String(v.doc_number))) rejuzgadas++
         }
       } catch (e) { console.warn('[sarblock] barrido rejuzgar', String((e as Error)?.message ?? e)) }
-      return json({ ok: true, cuentas: cuentas.length, cerrados, riskCerradas, riskCompletadas, cartera, rejuzgadas })
+      return json({ ok: true, cuentas: cuentas.length, cerrados, ...(frenadas ? { frenadas } : {}), riskCerradas, riskCompletadas, cartera, rejuzgadas })
     }
 
     if (accion === 'estado') {
@@ -1714,12 +1737,12 @@ Deno.serve(async (req) => {
           const r = await usarCheckAnterior(uid, doc, f, yo.userId)
           return r.ok ? json({ ok: true, resultado: 'anterior' }) : json({ ok: false, error: r.motivo }, 409)
         }
-        const r = await recoger(uid, String(f.jobid))
-        await auditar('sarblock.reintento_manual', { por: yo.userId, userId: uid, documento: doc, accion: 'leer', cerrados: r?.cerrados ?? 0 })
+        const r = await recoger(uid, String(f.jobid), true)
+        await auditar('sarblock.reintento_manual', { por: yo.userId, userId: uid, documento: doc, accion: 'leer', cerrados: r?.cerrados ?? 0, ...((r as any)?.limitado ? { limitado: true } : {}) })
         // Si sigue consultando y es una consulta relanzada por una fuente, la
         // pantalla ofrece volver al resultado anterior (usarCheckAnterior).
         const anterior = !(r as any)?.cerrados && f.relanzamientosFuente ? await checkAnteriorDe(uid, doc, String(f.jobid)) : null
-        return json({ ok: true, resultado: (r as any)?.cerrados ? 'cerrada' : 'sigue_consultando', ...(anterior ? { hayAnterior: true } : {}) })
+        return json({ ok: true, resultado: (r as any)?.cerrados ? 'cerrada' : (r as any)?.limitado ? 'limitado' : 'sigue_consultando', ...(anterior ? { hayAnterior: true } : {}) })
       }
       if (!fichaIncompleta(f)) return json({ ok: false, error: 'Esta consulta ya está completa: no hay nada que reintentar.' }, 400)
       const r = await reintentarFuente(uid, doc, f, 4, yo.userId)
