@@ -170,7 +170,7 @@ async function leerCliente(base: any, desde?: string, hasta?: string): Promise<D
   return {
     base,
     c: det?.ok && det.cliente ? { ...base, ...det.cliente, nombre: base.nombre, documento: base.documento ?? det.cliente.documento, email: base.email ?? det.cliente.email } : base,
-    detalle: det?.ok && Array.isArray(det.detalle) ? det.detalle : [],
+    detalle: det?.ok && Array.isArray(det.detalle) ? det.detalle.map((op: any) => ({ ...op, facturaEmpresa: facturaDe.get(String(op.id)) ?? null })) : [],
     movs,
     movsTruncado: mov?.truncado === true,
     facturasEmp,
@@ -179,8 +179,13 @@ async function leerCliente(base: any, desde?: string, hasta?: string): Promise<D
 }
 
 // ── Operaciones contables: una fila por operación ──
-const COLS_OPS = ['Fecha', 'Operación', 'Riel', 'Estado', 'USDT entró', 'USDT llegó', 'Tasa venta', 'Recibido COP', 'Tasa cliente', 'Acreditado COP', 'Ajuste COP', 'Comisión Bre-B COP', 'Utilidad COP', 'Fuente de la utilidad', 'Factura Lincoin', 'Nº factura', 'Anotaciones', 'Id'];
-const ESTILOS_OPS: Estilo[] = ['fechaHora', 'texto', 'texto', 'texto', 'usd', 'usd', 'tasa', 'cop', 'tasa', 'cop', 'cop', 'cop', 'copUtil', 'texto', 'texto', 'texto', 'textoAjustado', 'texto'];
+// 22 dic, el dueño: "en el archivo de contabilidad no pusiste el número de la
+// factura". En Operaciones solo estaba la de Lincoin (y Lincoin no ha emitido
+// ninguna, así que salía vacía); ahora también la que emitió la empresa por
+// esa operación en su Siigo (comprobantes), con su número.
+const COLS_OPS = ['Fecha', 'Operación', 'Riel', 'Estado', 'USDT entró', 'USDT llegó', 'Tasa venta', 'Recibido COP', 'Tasa cliente', 'Acreditado COP', 'Ajuste COP', 'Comisión Bre-B COP', 'Utilidad COP', 'Fuente de la utilidad', 'Factura Lincoin', 'Nº factura Lincoin', 'Factura de la empresa', 'Nº factura de la empresa', 'Anotaciones', 'Id'];
+const ESTILOS_OPS: Estilo[] = ['fechaHora', 'texto', 'texto', 'texto', 'usd', 'usd', 'tasa', 'cop', 'tasa', 'cop', 'cop', 'cop', 'copUtil', 'texto', 'texto', 'texto', 'texto', 'texto', 'textoAjustado', 'texto'];
+const IDX_ANOTACIONES = COLS_OPS.indexOf('Anotaciones');
 // Columnas que se suman en el total (sin los anulados).
 const SUMA_OPS = new Set([4, 5, 7, 9, 11, 12]);
 
@@ -196,7 +201,7 @@ function filaOperacion(d: any, fechaDeId: (id: string) => string, modelo?: 'colo
     const monto = n0(d.amount);
     return {
       valores: [aFecha(d.created_at), vinculado ? 'Reversa de cargue' : `Ajuste ${d.esDebito ? '(débito)' : '(crédito)'}`, d.riel ?? '', estado,
-        null, null, null, null, null, null, vinculado ? null : (d.esDebito ? -monto : monto), null, null, '', '', '', '', String(d.id)],
+        null, null, null, null, null, null, vinculado ? null : (d.esDebito ? -monto : monto), null, null, '', '', '', '', '', '', String(d.id)],
       anotaciones: notas,
     };
   }
@@ -225,7 +230,8 @@ function filaOperacion(d: any, fechaDeId: (id: string) => string, modelo?: 'colo
   return {
     valores: [aFecha(d.created_at), `${d.type === 'convert' ? 'Conversión' : 'Cargue'}${d.ref ? ` · ${d.ref}` : ''}`, d.riel ?? '', estado,
       num(v('usd')), num(anulado ? null : l?.usdLlego), num(l?.tasaLincoin), num(v('totalCop')), num(l?.tasaCliente), num(v('tercerosCop')), null,
-      num(anulado ? null : l?.comisionBrebCop), u, l ? FUENTE[l.fuente] ?? l.fuente : '', factura, f?.numero ?? '', '', String(d.id)],
+      num(anulado ? null : l?.comisionBrebCop), u, l ? FUENTE[l.fuente] ?? l.fuente : '', factura, f?.numero ?? '',
+      estadoFacturaEmp(d.facturaEmpresa), txt(d.facturaEmpresa?.numero), '', String(d.id)],
     anotaciones: notas,
   };
 }
@@ -401,7 +407,7 @@ function hojaCliente(dc: DatosCliente, periodoTxt: string, alertas: string[]): H
   const ordenadas = [...dc.detalle].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
   const filasOps = ordenadas.map(d => {
     const { valores, anotaciones } = filaOperacion(d, fechaDeId, modeloDe(k));
-    valores[16] = anotaciones.join(' · ');
+    valores[IDX_ANOTACIONES] = anotaciones.join(' · ');
     return valores.map((v, i) => c(v, ESTILOS_OPS[i]));
   });
   if (filasOps.length) {
@@ -724,7 +730,7 @@ export async function armarReporteContabilidad(o: OpcionesReporte): Promise<{ ho
     const fechaDeId = (id: string) => { const x = d.detalle.find(y => String(y.id) === id); return x ? fechaCorta(x.created_at) : ''; };
     for (const op of [...d.detalle].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)))) {
       const { valores, anotaciones } = filaOperacion(op, fechaDeId, modeloDe(d.c));
-      valores[16] = anotaciones.join(' · ');
+      valores[IDX_ANOTACIONES] = anotaciones.join(' · ');
       filasTodas.push([c(d.c.nombre, 'texto'), c(NOMBRE_MODELO[modeloDe(d.c)], 'texto'), ...valores.map((v, i) => c(v, ESTILOS_OPS[i]))]);
     }
   }
@@ -733,7 +739,7 @@ export async function armarReporteContabilidad(o: OpcionesReporte): Promise<{ ho
     filas: [['Cliente', 'Facturación', ...COLS_OPS].map(h => c(h, 'th')), ...filasTodas],
     filtro: filasTodas.length ? `A1:${refCelda(COLS_OPS.length + 1, filasTodas.length)}` : null,
     altos: { 0: 30 },
-    anchos: [28, 24, 18, 22, 14, 18, 12, 12, 12, 16, 12, 16, 14, 14, 16, 18, 26, 14, 54, 38],
+    anchos: [28, 24, 18, 22, 30, 14, 12, 12, 12, 16, 12, 16, 14, 14, 16, 18, 26, 18, 22, 22, 54, 38],
   };
   altoPorAnotaciones(hojaOps.altos!, hojaOps.filas, 1, filasTodas.length, 18);
 
