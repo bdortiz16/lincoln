@@ -35,6 +35,7 @@ import { ClienteCoinsenda, configCoinsenda, billeteraCop, proveedorCop, costoCoi
 import { inicioMesBogota, cupoGeneral, cupoAprobado, cupoVigente, solicitudEnProceso, claveBeneficiario, clavesBeneficiario, enviosDelMes, usadoPara, idsMismaPersona as idsDeLaPersona, normDoc, tipoCupo } from '../_shared/cupos.ts'
 import { nombreCuenta } from '../_shared/nombre-cuenta.ts'
 import { bancosDeDiccionario, bancoMouv, destinoAchMouv, nombreBanco, type BancoMouv, type DestinoAchMouv } from '../_shared/mouv-ach.ts'
+import { aprobacionVigente as aprobacionAmlVigente } from '../_shared/aprobacion-aml.ts'
 // Verificación TOTP en el SERVIDOR (2FA), con Web Crypto NATIVO (sin
 // dependencias externas que pudieran no cargar y tumbar el proxy). Mismo
 // algoritmo que el cliente: SHA1, 6 dígitos, período 30s, ventana ±2. Sin
@@ -2182,15 +2183,7 @@ async function topeAchDe(userId: string, beneficiario?: 'empresa' | 'persona' | 
 // Aprobación manual de cumplimiento sobre una ficha de antecedentes
 // (Admin → Cumplimiento → Aprobar). Vale solo contra el veredicto que el
 // admin tuvo a la vista: si una consulta nueva cambia la categoría o la
-// identidad, deja de valer. Misma regla que tusdatos (aprobacionVigente).
-function aprobacionAmlVigente(f: any): boolean {
-  const d = f?.decisionManual
-  if (!d || d.decision !== 'aprobar') return false
-  if ((d.categoriaEntonces ?? null) !== (f?.categoria ?? null)) return false
-  if ('nombreCoincideEntonces' in d && (d.nombreCoincideEntonces ?? null) !== (f?.nombreCoincide ?? null)) return false
-  if ('documentoVigenteEntonces' in d && (d.documentoVigenteEntonces ?? null) !== (f?.documentoVigente ?? null)) return false
-  return true
-}
+// identidad, deja de valer. La regla está en _shared/aprobacion-aml.ts.
 
 // ── Conciliar UNA dispersión que salió por Finity (ACH o Bre-B · Cuenta 2) ──
 // Le pregunta a Finity el estado del movimiento y:
@@ -5450,7 +5443,8 @@ Deno.serve(async (req: Request) => {
               const soloEstosT: string[] = Array.isArray(tdCfg?.soloEstosUsuarios) ? tdCfg.soloEstosUsuarios : []
               const cubiertaT = soloEstosT.length === 0 || soloEstosT.includes(userId)
               const bloqueaTd = f.estado === 'finalizado' && (String(f.categoria ?? '') === 'alto' || f.operable === false || f.nombreCoincide === false || f.documentoVigente === false)
-              if (cubiertaT && !bloqueaTd) {
+              // Aprobada por Cumplimiento con la consulta en curso: no se relanza.
+              if (cubiertaT && !bloqueaTd && !(f.estado !== 'finalizado' && aprobacionAmlVigente(f))) {
                 const contacto = (Array.isArray(rawU?.mouvContacts) ? rawU.mouvContacts : []).find((x: any) => normDoc(x?.docNumber) && normDoc(x?.docNumber) === normDoc(docDest))
                 const lanzado: any = await fetch(`${SUPABASE_URL}/functions/v1/sarblock`, {
                   method: 'POST',
@@ -5511,7 +5505,17 @@ Deno.serve(async (req: Request) => {
               const fuentesPendientes = estadoF === 'finalizado' && f?.proveedor === 'sarblock'
                 && (Number(f?.fuentesEnCurso ?? 0) > 0 || f?.incompleta === true || f?.sarblock?.aggregateOutcome === 'PARTIAL')
                 && !aprobacionAmlVigente(f)
-              const esperando = cubierta && ((estadoF !== 'finalizado' && estadoF !== 'sin_autorizacion') || fuentesPendientes)
+              // Cumplimiento lo aprobó con la consulta en curso (22 dic): ya
+              // verificó por otro lado, la plata sale. Si el resultado llega de
+              // riesgo alto o con la identidad mal, la aprobación deja de valer
+              // y los envíos siguientes se frenan (_shared/aprobacion-aml.ts).
+              const aprobadoEnCurso = estadoF !== 'finalizado' && aprobacionAmlVigente(f)
+              const esperando = cubierta && !aprobadoEnCurso && ((estadoF !== 'finalizado' && estadoF !== 'sin_autorizacion') || fuentesPendientes)
+              if (aprobadoEnCurso) {
+                await logAudit(userId, 'tusdatos.envio_aprobado_en_curso', {
+                  documento: docDest, estado: estadoF || null, aprobadoPor: f?.decisionManual?.por ?? null, aprobadoEl: f?.decisionManual?.at ?? null,
+                })
+              }
               if (esperando) {
                 await logAudit(userId, 'tusdatos.envio_en_espera', {
                   documento: docDest, estado: fuentesPendientes ? 'fuentes_en_curso' : (estadoF || 'sin_consulta'),

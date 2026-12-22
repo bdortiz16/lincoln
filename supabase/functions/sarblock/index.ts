@@ -43,6 +43,7 @@ import { equipoPermite } from '../_shared/equipo.ts'
 import { razonSocialPorNit, matriculaVigentePorNit } from '../_shared/rues.ts'
 import { reclamarCandado, soltarCandado } from '../_shared/candado.ts'
 import * as K from './cartera.ts'
+import { aprobacionEnCursoCaida, aprobacionVigente } from '../_shared/aprobacion-aml.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -188,16 +189,6 @@ function docEnContactos(raw: any, documento: string): boolean {
   })
 }
 
-// La aprobación de cumplimiento vale contra el veredicto que se tuvo a la
-// vista (misma regla que tusdatos y mouv-proxy).
-function aprobacionVigente(f: any): boolean {
-  const d = f?.decisionManual
-  if (!d || d.decision !== 'aprobar') return false
-  if ((d.categoriaEntonces ?? null) !== (f?.categoria ?? null)) return false
-  if ('nombreCoincideEntonces' in d && (d.nombreCoincideEntonces ?? null) !== (f?.nombreCoincide ?? null)) return false
-  if ('documentoVigenteEntonces' in d && (d.documentoVigenteEntonces ?? null) !== (f?.documentoVigente ?? null)) return false
-  return true
-}
 // Lo que ve el cliente: la decisión de cumplimiento resuelta, sin las notas
 // internas de quién decidió y por qué.
 function verFicha(f: any, esAdmin: boolean) {
@@ -630,7 +621,13 @@ async function recoger(uid: string, soloCheck?: string) {
         // Se conserva cuántas consultas pagas se lanzaron por la fuente: sin
         // esto el tope se borraba al cerrar y se relanzaba sin fin.
         ...(f.relanzamientosFuente ? { relanzamientosFuente: f.relanzamientosFuente } : {}) }
-      await guardarFicha(uid, doc, conDecision(nueva, f))
+      const conDec = conDecision(nueva, f)
+      await guardarFicha(uid, doc, conDec)
+      // Aprobada con la consulta en curso y el resultado la tumbó (riesgo
+      // alto o identidad): queda en auditoría y el caso vuelve a la bandeja.
+      if (aprobacionEnCursoCaida(conDec)) {
+        await auditar('sarblock.aprobacion_en_curso_caida', { userId: uid, documento: doc, checkId: f.jobid, categoria: nueva.categoria ?? null, nombreCoincide: (nueva as any).nombreCoincide ?? null, aprobadoPor: f.decisionManual?.por ?? null })
+      }
       // Al padrón: este crédito ya se pagó, que no lo pague nadie más.
       await padronGuardar(db, f.tipoDocumento, doc, nueva, uid, 'sarblock')
       await auditar('sarblock.consulta', { userId: uid, documento: doc, checkId: f.jobid, categoria: nueva.categoria, operable: nueva.operable, criterio: nueva.criterio })

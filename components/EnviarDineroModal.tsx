@@ -556,7 +556,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
           // Una ficha de la época de TusDatos que no está terminada (en error,
           // de antes del 30 oct) no se queda esperando aquí: decide el
           // servidor, que la reverifica en Sarblock al intentar el envío.
-          if (k.estado !== 'finalizado' && k.proveedor === 'sarblock') return 'Estamos verificando los antecedentes de este beneficiario. Suele tardar cerca de un minuto; inténtalo de nuevo en un momento.';
+          if (k.estado !== 'finalizado' && k.proveedor === 'sarblock' && k.aprobadoManual !== true) return 'Estamos verificando los antecedentes de este beneficiario. Suele tardar cerca de un minuto; inténtalo de nuevo en un momento.';
           if (k.aprobadoManual !== true && (k.operable === false || k.categoria === 'alto' || k.nombreCoincide === false || k.documentoVigente === false)) {
               return 'Este beneficiario no pasó la verificación de antecedentes. Revisa el detalle en Beneficiarios.';
           }
@@ -1501,14 +1501,16 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                               // corre no se deja elegir: si el veredicto llega
                               // negativo con la plata ya enviada, el control no
                               // sirvió de nada. Tarda cerca de un minuto.
-                              if (k.estado !== 'finalizado') return true;
+                              // Aprobado por Cumplimiento, también con la
+                              // consulta en curso (22 dic): el servidor lo deja.
                               if (k.aprobadoManual === true) return false;
+                              if (k.estado !== 'finalizado') return true;
                               return k.operable === false || k.categoria === 'alto'
                                   || k.nombreCoincide === false || k.documentoVigente === false;
                           };
                           const amlEsperando = (c: any) => {
                               const k = amlDe(c);
-                              return !!k && k.estado !== 'finalizado';
+                              return !!k && k.estado !== 'finalizado' && k.aprobadoManual !== true;
                           };
                           // El resultado de antecedentes de cada beneficiario,
                           // con el mismo lenguaje que la lista de
@@ -1526,6 +1528,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                               // que la etiqueta lo dice: "consultando" a secas
                               // parecía un detalle informativo y no la razón por
                               // la que la fila está deshabilitada.
+                              if (k.aprobadoManual === true && est !== 'documento_invalido') return { t: 'AML · APROBADO', tono: 'verde' };
                               if (est === 'procesando' || !est) return { t: 'AML · CONSULTANDO · ESPERA', tono: 'gris' };
                               if (est === 'documento_invalido') return { t: 'AML · DOCUMENTO INVÁLIDO', tono: 'rojo' };
                               if (est !== 'finalizado') return { t: 'AML · SIN RESULTADO · ESPERA', tono: 'gris' };

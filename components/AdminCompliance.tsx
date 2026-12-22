@@ -738,7 +738,7 @@ export const AdminCompliance: React.FC = () => {
                       <p style={{ fontSize: 11, color: C.dim, margin: '8px 0 0' }}>Toda decisión queda en auditoría con tu usuario.</p>
                       {c.decisionManual && (
                         <p style={{ fontSize: 11.5, color: C.sub, margin: '6px 0 0', lineHeight: 1.45 }}>
-                          Última decisión: <span style={{ color: C.text }}>{c.decisionManual.decision === 'aprobar' ? 'aprobado' : 'mantenido bloqueado'}</span> {hace(c.decisionManual.at)} — {c.decisionManual.motivo}
+                          Última decisión: <span style={{ color: C.text }}>{c.decisionManual.decision === 'aprobar' ? (c.decisionManual.enCurso ? 'aprobado con la consulta en curso' : 'aprobado') : 'mantenido bloqueado'}</span> {hace(c.decisionManual.at)} — {c.decisionManual.motivo}
                         </p>
                       )}
                     </div>
@@ -840,7 +840,9 @@ export const AdminCompliance: React.FC = () => {
             <p style={{ fontSize: 12.5, color: C.sub, margin: '7px 0 0', lineHeight: 1.55 }}>
               {decidiendo.caso.nombreInscrito || decidiendo.caso.nombreReal} · {decidiendo.caso.tipoDocumento} {docCompleto(decidiendo.caso.documento)}
               <br />Inscrita por {decidiendo.caso.cliente?.nombre ?? decidiendo.caso.titular}.
-              {decidiendo.decision === 'aprobar'
+              {decidiendo.decision === 'aprobar' && decidiendo.caso.estado !== 'finalizado'
+                ? ' La consulta sigue en curso: al aprobarla se le podrá transferir ya. Cuando llegue el resultado se llena la ficha; si sale de riesgo alto o con el nombre o el documento mal, la aprobación deja de valer y el caso vuelve aquí.'
+                : decidiendo.decision === 'aprobar'
                 ? ' Al aprobarla se podrá volver a transferirle, con el veredicto del sistema en contra.'
                 : ' Seguirá sin poder recibir transferencias.'}
             </p>

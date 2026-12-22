@@ -48,6 +48,7 @@ import { esNitEmpresa, normDoc as normDocNit } from '../_shared/cupos.ts'
 import { sobraConDv } from '../_shared/ficha-nit.ts'
 import { leerPorPaginas } from '../_shared/paginas.ts'
 import { equipoPermite } from '../_shared/equipo.ts'
+import { aprobacionVigente } from '../_shared/aprobacion-aml.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -708,15 +709,7 @@ async function guardarTitular(userId: string, parche: Ficha): Promise<Ficha> {
 // puede aprobar a alguien que el sistema marcó (un falso positivo de la
 // fuente). La aprobación vale contra el veredicto que se tuvo a la vista: si
 // una consulta nueva cambia la categoría o la identidad, deja de valer y el
-// caso vuelve a la bandeja. Misma regla en mouv-proxy, donde sale la plata.
-function aprobacionVigente(f: any): boolean {
-  const d = f?.decisionManual
-  if (!d || d.decision !== 'aprobar') return false
-  if ((d.categoriaEntonces ?? null) !== (f?.categoria ?? null)) return false
-  if ('nombreCoincideEntonces' in d && (d.nombreCoincideEntonces ?? null) !== (f?.nombreCoincide ?? null)) return false
-  if ('documentoVigenteEntonces' in d && (d.documentoVigenteEntonces ?? null) !== (f?.documentoVigente ?? null)) return false
-  return true
-}
+// caso vuelve a la bandeja. La regla está en _shared/aprobacion-aml.ts.
 
 async function guardarBeneficiario(userId: string, documento: string, ficha: Ficha) {
   // El monitoreo cierra consultas SIN cuenta: el resultado va al padrón y de
@@ -2556,17 +2549,23 @@ Deno.serve(async (req: Request) => {
       const esTitular = !llave && String(td.documento ?? '').replace(/\D/g, '') === doc
       const previa = llave ? benefs[llave] : esTitular ? td : null
       if (!previa) return json({ error: 'No hay una consulta guardada para ese documento.' }, 404)
-      // Aprobar mientras la consulta corre no sirve: la aprobación se amarra
-      // al veredicto que se tiene a la vista (categoriaEntonces) y, sin
-      // categoría todavía, deja de valer apenas llega el resultado (14 nov,
-      // Suanny Ospina: aprobada 42 s después de relanzar, y siguió frenada).
-      if (fallo === 'aprobar' && String(previa.estado ?? '') !== 'finalizado') {
-        return json({ error: 'La consulta de antecedentes todavía está en curso. Espera el resultado (unos minutos) y apruébala después.' }, 409)
+      // Aprobar con la consulta EN CURSO (22 dic, pedido del dueño): Sarblock
+      // a veces tarda horas y Cumplimiento ya verificó por otro lado. Antes
+      // se rechazaba porque la aprobación, amarrada a una categoría que
+      // todavía no existía, dejaba de valer apenas llegaba el resultado (14
+      // nov, Suanny Ospina). Ahora queda marcada enCurso y vale si el
+      // resultado sale limpio o medio; con riesgo alto o identidad mal el
+      // caso vuelve a Cumplimiento (_shared/aprobacion-aml.ts).
+      const estPrevia = String(previa.estado ?? '')
+      if (fallo === 'aprobar' && estPrevia === 'documento_invalido') {
+        return json({ error: 'El documento de este beneficiario no es válido: hay que inscribirlo con el número correcto, no aprobarlo.' }, 409)
       }
+      const enCurso = fallo === 'aprobar' && estPrevia !== 'finalizado'
 
       const decision = {
         por: yo.userId ?? null, decision: fallo, motivo,
         at: new Date().toISOString(),
+        ...(enCurso ? { enCurso: true } : {}),
         // Se guarda CONTRA QUÉ se decidió: si mañana el veredicto cambia, la
         // aprobación deja de valer (aprobacionVigente) y el caso vuelve.
         categoriaEntonces: previa.categoria ?? null,
@@ -2586,7 +2585,7 @@ Deno.serve(async (req: Request) => {
 
       await auditar('tusdatos.decision_cumplimiento', {
         adminId: yo.userId, clienteId: uid, documento: doc,
-        decision: fallo, motivo,
+        decision: fallo, motivo, ...(enCurso ? { enCurso: true, estado: estPrevia || null } : {}),
         categoria: previa.categoria ?? null, nombreCoincide: previa.nombreCoincide ?? null,
         reportId: previa.reportId ?? null,
       })

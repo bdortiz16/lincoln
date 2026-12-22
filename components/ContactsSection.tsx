@@ -613,9 +613,10 @@ export const ContactsSection: React.FC<{
         // 30 oct): no hay nada que esperar de ella. Enviar queda disponible y
         // el servidor la reverifica en Sarblock al intentarlo (23 nov).
         if (est !== 'finalizado' && est !== 'archivado' && k.proveedor !== 'sarblock' && est !== 'documento_invalido') return false;
-        if (est !== 'finalizado') return amlCorre;
-        // Cumplimiento lo revisó y lo aprobó: el servidor lo deja pasar.
+        // Cumplimiento lo revisó y lo aprobó (también con la consulta en
+        // curso, 22 dic): el servidor lo deja pasar.
         if (k.aprobadoManual === true) return false;
+        if (est !== 'finalizado') return amlCorre;
         // Cerrada sin una fuente (casi siempre la Rama Judicial): el servidor
         // espera esa respuesta (mouv-proxy, fuentesPendientes), así que aquí
         // Enviar tampoco se ofrece. Antes la insignia decía VERIFICANDO y el
@@ -634,7 +635,8 @@ export const ContactsSection: React.FC<{
         if (!k) return false;
         // Un documento inválido no se arregla esperando: eso es un bloqueo.
         const e = String(k.estado ?? '');
-        if (e === 'finalizado' && faltaFuente(k) && k.aprobadoManual !== true) return true;
+        if (k.aprobadoManual === true) return false;
+        if (e === 'finalizado' && faltaFuente(k)) return true;
         return e !== 'finalizado' && e !== 'documento_invalido';
     };
     // No poder ENVIAR y no poder BORRAR son cosas distintas.
@@ -683,7 +685,11 @@ export const ContactsSection: React.FC<{
         // Cada caso: el estado que va en la insignia, el motivo que va debajo,
         // y la explicación completa para la ficha y para el tooltip.
         let tono = GRIS, estado = '', motivo = '', ayuda = '';
-        if (est === 'procesando' || !est) {
+        if (k.aprobadoManual === true && est !== 'finalizado') {
+            // Aprobado por Cumplimiento con la consulta todavía en curso.
+            tono = VERDE; estado = 'APROBADO';
+            ayuda = 'Revisado y aprobado por el equipo de cumplimiento de Lincoin. Se puede transferir.';
+        } else if (est === 'procesando' || !est) {
             estado = 'CONSULTANDO';
             ayuda = 'Estamos consultando los antecedentes de esta persona. Suele tardar alrededor de un minuto. Mientras tanto no se le puede transferir.';
         } else if (est === 'en_espera') {
@@ -3049,7 +3055,8 @@ export const ContactsSection: React.FC<{
                                 const est = String(k.estado ?? '');
                                 const cat = String(k.categoria ?? '');
                                 const texto =
-                                    est === 'procesando' || !est ? 'Estamos consultando los antecedentes de esta persona contra las fuentes oficiales. Suele tardar alrededor de un minuto.'
+                                    k.aprobadoManual === true ? 'Revisado y aprobado por el equipo de cumplimiento de Lincoin. Se puede transferir a esta persona.'
+                                    : est === 'procesando' || !est ? 'Estamos consultando los antecedentes de esta persona contra las fuentes oficiales. Suele tardar alrededor de un minuto.'
                                     : est === 'sin_autorizacion' ? 'El titular del documento no autoriza la consulta de su información, un derecho que le ampara la ley de protección de datos. Esto no impide transferirle.'
                                     : est !== 'finalizado' ? 'La consulta no pudo completarse. Se vuelve a intentar; mientras tanto no impide transferirle.'
                                     : k.aprobadoManual === true ? 'Revisado y aprobado por el equipo de cumplimiento de Lincoin. Se puede transferir a esta persona.'
