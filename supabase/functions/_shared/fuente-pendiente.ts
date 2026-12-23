@@ -11,8 +11,12 @@
 //   - medio que no retiene (p. ej. solo BDME): pasa solo si lo que falta NO
 //     es Rama Judicial, Policía ni Procuraduría, las tres que pueden volver
 //     alto a alguien (lo del 12 nov fue un medio);
-//   - medio normal, alto o identidad mal: sigue frenado y Cumplimiento lo
-//     puede aprobar (también en curso). El barrido
+//   - medio normal: igual que el que no retiene si está prendido «Bloquear
+//     solo riesgo alto» (Admin → Sarblock): con el interruptor el medio ya
+//     no frena, así que la fuente pendiente tampoco lo frena, salvo que sea
+//     una de las tres legales;
+//   - medio con el interruptor apagado, alto o identidad mal: sigue frenado
+//     y Cumplimiento lo puede aprobar (también en curso). El barrido
 //  sigue leyendo la ficha: si la fuente llega con riesgo alto, los envíos
 //  siguientes se frenan como siempre.
 // ══════════════════════════════════════════════════════════════════
@@ -30,10 +34,10 @@ export function faltaFuenteLegal(f: any): boolean {
 }
 
 /** Ficha cerrada con fuentes pendientes cuyo resultado deja pasar el envío. */
-export function pasaConFuentePendiente(f: any): boolean {
+export function pasaConFuentePendiente(f: any, opts: { soloBloquearAlto?: boolean } = {}): boolean {
   if (f?.proveedor !== 'sarblock' || f?.estado !== 'finalizado') return false
   if (f.nombreCoincide === false || f.documentoVigente === false || f.operable === false) return false
   const cat = String(f.categoria ?? '')
   if (cat === 'bajo' || cat === 'ninguno' || cat === 'informativo') return true
-  return cat === 'medio' && f.retiene === false && !faltaFuenteLegal(f)
+  return cat === 'medio' && (f.retiene === false || opts.soloBloquearAlto === true) && !faltaFuenteLegal(f)
 }

@@ -192,10 +192,10 @@ function docEnContactos(raw: any, documento: string): boolean {
 
 // Lo que ve el cliente: la decisión de cumplimiento resuelta, sin las notas
 // internas de quién decidió y por qué.
-function verFicha(f: any, esAdmin: boolean) {
+function verFicha(f: any, esAdmin: boolean, soloBloquearAlto = false) {
   if (!f || typeof f !== 'object') return f
   const { decisionManual, historialDecisiones, ...resto } = f
-  return { ...resto, aprobadoManual: aprobacionVigente(f), pasaParcial: pasaConFuentePendiente(f), ...(esAdmin ? { decisionManual, historialDecisiones } : {}) }
+  return { ...resto, aprobadoManual: aprobacionVigente(f), pasaParcial: pasaConFuentePendiente(f, { soloBloquearAlto }), ...(esAdmin ? { decisionManual, historialDecisiones } : {}) }
 }
 // Una consulta NUEVA conserva la decisión de cumplimiento anterior: si el
 // veredicto no cambió, la aprobación sigue valiendo (aprobacionVigente).
@@ -1515,7 +1515,7 @@ Deno.serve(async (req) => {
       const c = await leerConfig()
       const raw = await leerRaw(uid)
       const benefs: Record<string, any> = {}
-      for (const [k, f] of Object.entries(raw?.tusdatos?.beneficiarios ?? {})) benefs[k] = verFicha(f, yo.esAdmin)
+      for (const [k, f] of Object.entries(raw?.tusdatos?.beneficiarios ?? {})) benefs[k] = verFicha(f, yo.esAdmin, c.soloBloquearAlto === true)
       return json({ ok: true, activo: c.activo, enLaPrueba: enLaPrueba(c, uid), proveedor: 'sarblock', beneficiarios: benefs })
     }
 

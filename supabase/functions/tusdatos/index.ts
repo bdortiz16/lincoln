@@ -1865,10 +1865,18 @@ Deno.serve(async (req: Request) => {
       // La aprobación de cumplimiento va resuelta (aprobadoManual) para que la
       // pantalla no frene lo que el servidor deja pasar. El motivo y quién
       // decidió son notas internas: al cliente no le llegan.
+      // «Bloquear solo riesgo alto» de Sarblock (el proveedor actual): con él,
+      // un medio con fuente pendiente puede pasar (_shared/fuente-pendiente.ts).
+      const sbaSarblock = await (async () => {
+        try {
+          const { data } = await db.from('system_config').select('value').eq('key', 'sarblock_config').maybeSingle()
+          return data?.value ? JSON.parse(data.value)?.soloBloquearAlto === true : false
+        } catch { return false }
+      })()
       const verFicha = (f: any) => {
         if (!f || typeof f !== 'object') return f
         const { decisionManual, historialDecisiones, ...resto } = f
-        return { ...resto, aprobadoManual: aprobacionVigente(f), pasaParcial: pasaConFuentePendiente(f), ...(yo.esAdmin ? { decisionManual, historialDecisiones } : {}) }
+        return { ...resto, aprobadoManual: aprobacionVigente(f), pasaParcial: pasaConFuentePendiente(f, { soloBloquearAlto: sbaSarblock }), ...(yo.esAdmin ? { decisionManual, historialDecisiones } : {}) }
       }
       const benefs: Record<string, any> = {}
       for (const [k, f] of Object.entries(td.beneficiarios ?? {})) benefs[k] = verFicha(f)

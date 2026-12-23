@@ -5508,7 +5508,7 @@ Deno.serve(async (req: Request) => {
               // 23 dic (dueño): un bajo, o un medio que no retiene sin que
               // falte una fuente legal, no espera la fuente que falta
               // (_shared/fuente-pendiente.ts).
-              const pasaParcialF = incompletaF && !aprobacionAmlVigente(f) && pasaConFuentePendiente(f)
+              const pasaParcialF = incompletaF && !aprobacionAmlVigente(f) && pasaConFuentePendiente(f, { soloBloquearAlto: tdCfg?.soloBloquearAlto === true })
               if (cubierta && pasaParcialF) {
                 await logAudit(userId, 'tusdatos.envio_parcial_permitido', { documento: docDest, categoria: f?.categoria ?? null,
                   faltan: (Array.isArray(f?.sarblock?.catalog) ? f.sarblock.catalog : []).filter((e: any) => ['UNAVAILABLE', 'ERROR'].includes(String(e?.status ?? ''))).map((e: any) => e?.code) })

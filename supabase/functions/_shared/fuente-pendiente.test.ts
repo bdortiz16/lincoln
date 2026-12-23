@@ -36,6 +36,14 @@ Deno.test('un resultado que ya frena no pasa por ser parcial', () => {
   assertEquals(pasaConFuentePendiente(ficha('sin_validar', ['co_contraloria'])), false)
 })
 
+Deno.test('con «Bloquear solo riesgo alto», el medio pasa igual que el que no retiene', () => {
+  const sba = { soloBloquearAlto: true }
+  assertEquals(pasaConFuentePendiente(ficha('medio', ['co_contraloria']), sba), true)
+  assertEquals(pasaConFuentePendiente(ficha('medio', ['co_rama_judicial']), sba), false)
+  assertEquals(pasaConFuentePendiente(ficha('alto', ['co_contraloria']), sba), false)
+  assertEquals(pasaConFuentePendiente(ficha('medio', ['co_contraloria'], { nombreCoincide: false }), sba), false)
+})
+
 Deno.test('incompleta sin saber qué falta, o en curso: se frena', () => {
   assertEquals(faltaFuenteLegal({ sarblock: { aggregateOutcome: 'PARTIAL', catalog: [{ code: 'co_ofac', status: 'CLEAR' }] } }), true)
   assertEquals(pasaConFuentePendiente({ ...ficha('medio', [], { retiene: false }) }), false)
