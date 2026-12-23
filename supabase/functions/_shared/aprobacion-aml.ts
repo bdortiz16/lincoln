@@ -18,19 +18,35 @@
 //  plata); ahora las tres leen esta.
 // ══════════════════════════════════════════════════════════════════
 
+// Qué tan grave es cada categoría. sin_validar y medio pesan igual pero no
+// son intercambiables: pasar de uno al otro es un veredicto distinto.
+const PESO: Record<string, number> = { ninguno: 0, informativo: 0, bajo: 1, sin_validar: 2, medio: 2, alto: 3 }
+const peso = (c: unknown): number => PESO[String(c ?? '')] ?? 2
+
 export function aprobacionVigente(f: any): boolean {
   const d = f?.decisionManual
   if (!d || d.decision !== 'aprobar') return false
+  const est = String(f?.estado ?? '')
+  // Un documento mal escrito no se arregla con una aprobación.
+  if (est === 'documento_invalido') return false
   if (d.enCurso === true) {
-    const est = String(f?.estado ?? '')
-    // Un documento mal escrito no se arregla con una aprobación.
-    if (est === 'documento_invalido') return false
     if (est !== 'finalizado') return true
     return f?.categoria !== 'alto' && f?.nombreCoincide !== false && f?.documentoVigente !== false
   }
-  if ((d.categoriaEntonces ?? null) !== (f?.categoria ?? null)) return false
-  if ('nombreCoincideEntonces' in d && (d.nombreCoincideEntonces ?? null) !== (f?.nombreCoincide ?? null)) return false
-  if ('documentoVigenteEntonces' in d && (d.documentoVigenteEntonces ?? null) !== (f?.documentoVigente ?? null)) return false
+  // Aprobada con la consulta cerrada y el barrido la relanzó para traer la
+  // fuente que faltaba (23 dic): mientras la consulta nueva corre, la
+  // aprobación sigue valiendo. Antes la ficha volvía a CONSULTANDO sin
+  // categoría y Cumplimiento tenía que aprobar otra vez.
+  if (est !== 'finalizado') return true
+  // Deja de valer solo si el veredicto EMPEORÓ o cambió de naturaleza. Que
+  // llegue la fuente que faltaba y confirme el nombre (null → true) o baje
+  // el riesgo (medio → ninguno, sin_validar → bajo) no es razón para
+  // volver a la bandeja: antes cualquier diferencia la tumbaba.
+  const antes = d.categoriaEntonces ?? null
+  const ahora = f?.categoria ?? null
+  if (ahora !== antes && !(peso(ahora) < peso(antes))) return false
+  if (f?.nombreCoincide === false && d.nombreCoincideEntonces !== false) return false
+  if (f?.documentoVigente === false && d.documentoVigenteEntonces !== false) return false
   return true
 }
 
