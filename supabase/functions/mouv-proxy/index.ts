@@ -36,6 +36,7 @@ import { inicioMesBogota, cupoGeneral, cupoAprobado, cupoVigente, solicitudEnPro
 import { nombreCuenta } from '../_shared/nombre-cuenta.ts'
 import { bancosDeDiccionario, bancoMouv, destinoAchMouv, nombreBanco, type BancoMouv, type DestinoAchMouv } from '../_shared/mouv-ach.ts'
 import { aprobacionVigente as aprobacionAmlVigente } from '../_shared/aprobacion-aml.ts'
+import { pasaConFuentePendiente } from '../_shared/fuente-pendiente.ts'
 // Verificación TOTP en el SERVIDOR (2FA), con Web Crypto NATIVO (sin
 // dependencias externas que pudieran no cargar y tumbar el proxy). Mismo
 // algoritmo que el cliente: SHA1, 6 dígitos, período 30s, ventana ±2. Sin
@@ -5502,9 +5503,17 @@ Deno.serve(async (req: Request) => {
               // También aggregateOutcome = PARTIAL: "quedaron consultas sin
               // realizarse" (Sarblock, 12 nov). Misma regla: fichaIncompleta
               // en sarblock/traductor.ts.
-              const fuentesPendientes = estadoF === 'finalizado' && f?.proveedor === 'sarblock'
+              const incompletaF = estadoF === 'finalizado' && f?.proveedor === 'sarblock'
                 && (Number(f?.fuentesEnCurso ?? 0) > 0 || f?.incompleta === true || f?.sarblock?.aggregateOutcome === 'PARTIAL')
-                && !aprobacionAmlVigente(f)
+              // 23 dic (dueño): un bajo, o un medio que no retiene sin que
+              // falte una fuente legal, no espera la fuente que falta
+              // (_shared/fuente-pendiente.ts).
+              const pasaParcialF = incompletaF && !aprobacionAmlVigente(f) && pasaConFuentePendiente(f)
+              if (cubierta && pasaParcialF) {
+                await logAudit(userId, 'tusdatos.envio_parcial_permitido', { documento: docDest, categoria: f?.categoria ?? null,
+                  faltan: (Array.isArray(f?.sarblock?.catalog) ? f.sarblock.catalog : []).filter((e: any) => ['UNAVAILABLE', 'ERROR'].includes(String(e?.status ?? ''))).map((e: any) => e?.code) })
+              }
+              const fuentesPendientes = incompletaF && !aprobacionAmlVigente(f) && !pasaParcialF
               // Cumplimiento lo aprobó con la consulta en curso (22 dic): ya
               // verificó por otro lado, la plata sale. Si el resultado llega de
               // riesgo alto o con la identidad mal, la aprobación deja de valer

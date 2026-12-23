@@ -44,6 +44,7 @@ import { razonSocialPorNit, matriculaVigentePorNit } from '../_shared/rues.ts'
 import { reclamarCandado, soltarCandado } from '../_shared/candado.ts'
 import * as K from './cartera.ts'
 import { aprobacionEnCursoCaida, aprobacionVigente } from '../_shared/aprobacion-aml.ts'
+import { pasaConFuentePendiente } from '../_shared/fuente-pendiente.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -194,7 +195,7 @@ function docEnContactos(raw: any, documento: string): boolean {
 function verFicha(f: any, esAdmin: boolean) {
   if (!f || typeof f !== 'object') return f
   const { decisionManual, historialDecisiones, ...resto } = f
-  return { ...resto, aprobadoManual: aprobacionVigente(f), ...(esAdmin ? { decisionManual, historialDecisiones } : {}) }
+  return { ...resto, aprobadoManual: aprobacionVigente(f), pasaParcial: pasaConFuentePendiente(f), ...(esAdmin ? { decisionManual, historialDecisiones } : {}) }
 }
 // Una consulta NUEVA conserva la decisión de cumplimiento anterior: si el
 // veredicto no cambió, la aprobación sigue valiendo (aprobacionVigente).

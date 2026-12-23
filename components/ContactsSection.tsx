@@ -621,7 +621,9 @@ export const ContactsSection: React.FC<{
         // espera esa respuesta (mouv-proxy, fuentesPendientes), así que aquí
         // Enviar tampoco se ofrece. Antes la insignia decía VERIFICANDO y el
         // botón seguía activo.
-        if (faltaFuente(k)) return amlCorre;
+        // Salvo que el resultado parcial deje pasar (23 dic): bajo, o medio
+        // que no retiene sin que falte una fuente legal (el servidor manda).
+        if (faltaFuente(k) && k.pasaParcial !== true) return amlCorre;
         return k.operable === false
             || String(k.categoria ?? '') === 'alto'
             || k.nombreCoincide === false
@@ -636,7 +638,7 @@ export const ContactsSection: React.FC<{
         // Un documento inválido no se arregla esperando: eso es un bloqueo.
         const e = String(k.estado ?? '');
         if (k.aprobadoManual === true) return false;
-        if (e === 'finalizado' && faltaFuente(k)) return true;
+        if (e === 'finalizado' && faltaFuente(k) && k.pasaParcial !== true) return true;
         return e !== 'finalizado' && e !== 'documento_invalido';
     };
     // No poder ENVIAR y no poder BORRAR son cosas distintas.
@@ -754,7 +756,7 @@ export const ContactsSection: React.FC<{
                 ? 'Hallazgos de riesgo medio que no impiden transferirle. Quedan a la vista de cumplimiento.'
                 : 'Hallazgos de riesgo medio. Queda en revisión de cumplimiento.')
                 + (falta ? ' Además falta la respuesta de una de las fuentes de antecedentes.' : '');
-        } else if (Number(k.fuentesEnCurso ?? 0) > 0 || k.incompleta === true || k.sarblock?.aggregateOutcome === 'PARTIAL') {
+        } else if ((Number(k.fuentesEnCurso ?? 0) > 0 || k.incompleta === true || k.sarblock?.aggregateOutcome === 'PARTIAL') && k.pasaParcial !== true) {
             // Cerró sin una fuente de antecedentes (casi siempre la judicial):
             // el envío espera. Decía "RIESGO BAJO" y no dejaba transferir.
             tono = AMBAR; estado = 'VERIFICANDO'; motivo = 'Falta una fuente';

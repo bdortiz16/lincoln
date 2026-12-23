@@ -49,6 +49,7 @@ import { sobraConDv } from '../_shared/ficha-nit.ts'
 import { leerPorPaginas } from '../_shared/paginas.ts'
 import { equipoPermite } from '../_shared/equipo.ts'
 import { aprobacionVigente } from '../_shared/aprobacion-aml.ts'
+import { pasaConFuentePendiente } from '../_shared/fuente-pendiente.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''
@@ -1867,7 +1868,7 @@ Deno.serve(async (req: Request) => {
       const verFicha = (f: any) => {
         if (!f || typeof f !== 'object') return f
         const { decisionManual, historialDecisiones, ...resto } = f
-        return { ...resto, aprobadoManual: aprobacionVigente(f), ...(yo.esAdmin ? { decisionManual, historialDecisiones } : {}) }
+        return { ...resto, aprobadoManual: aprobacionVigente(f), pasaParcial: pasaConFuentePendiente(f), ...(yo.esAdmin ? { decisionManual, historialDecisiones } : {}) }
       }
       const benefs: Record<string, any> = {}
       for (const [k, f] of Object.entries(td.beneficiarios ?? {})) benefs[k] = verFicha(f)
@@ -2208,7 +2209,8 @@ Deno.serve(async (req: Request) => {
                   : cat === 'medio' && f.retiene !== false ? 'riesgo_medio'
                     // Cerrada sin una fuente (casi siempre la Rama Judicial):
                     // los envíos esperan; si no vuelve, decide Cumplimiento.
-                    : est === 'finalizado' && (Number(f.fuentesEnCurso ?? 0) > 0 || f.incompleta === true || f.sarblock?.aggregateOutcome === 'PARTIAL') ? 'fuente_pendiente'
+                    // Si el resultado parcial deja pasar el envío (23 dic), no pide decisión.
+                    : est === 'finalizado' && (Number(f.fuentesEnCurso ?? 0) > 0 || f.incompleta === true || f.sarblock?.aggregateOutcome === 'PARTIAL') && !pasaConFuentePendiente(f) ? 'fuente_pendiente'
                     : cat === 'sin_validar' ? 'sin_validar'
                       : est === 'sin_autorizacion' ? 'sin_autorizacion'
                         : est === 'procesando' ? 'en_curso'
