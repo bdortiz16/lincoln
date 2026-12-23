@@ -742,18 +742,23 @@ export const ContactsSection: React.FC<{
             ayuda = amlCorre
                 ? 'Estamos verificando los antecedentes de este beneficiario. Suele tardar cerca de un minuto.'
                 : 'La verificación de antecedentes se actualiza la primera vez que le envíes (cerca de un minuto). Después ya le puedes enviar normal.';
+        } else if (cat === 'medio') {
+            // Va ANTES que «Falta una fuente» (23 dic): Cumplimiento veía
+            // RIESGO MEDIO y el cliente VERIFICANDO para la misma ficha. El
+            // riesgo es lo que se sabe; la fuente que falta va como motivo.
+            const falta = faltaFuente(k);
+            tono = AMBAR; estado = k.operable === false ? 'EN REVISIÓN' : 'RIESGO MEDIO'; motivo = falta ? 'Falta una fuente' : 'Riesgo medio';
+            // retiene: false (p. ej. solo BDME, 25 nov): el servidor deja salir
+            // el envío, así que la ayuda no puede decir "en revisión".
+            ayuda = (k.retiene === false
+                ? 'Hallazgos de riesgo medio que no impiden transferirle. Quedan a la vista de cumplimiento.'
+                : 'Hallazgos de riesgo medio. Queda en revisión de cumplimiento.')
+                + (falta ? ' Además falta la respuesta de una de las fuentes de antecedentes.' : '');
         } else if (Number(k.fuentesEnCurso ?? 0) > 0 || k.incompleta === true || k.sarblock?.aggregateOutcome === 'PARTIAL') {
             // Cerró sin una fuente de antecedentes (casi siempre la judicial):
             // el envío espera. Decía "RIESGO BAJO" y no dejaba transferir.
             tono = AMBAR; estado = 'VERIFICANDO'; motivo = 'Falta una fuente';
             ayuda = 'Falta la respuesta de una de las fuentes de antecedentes. Mientras tanto no se le puede transferir; se completa sola o la revisa el equipo de cumplimiento.';
-        } else if (cat === 'medio') {
-            tono = AMBAR; estado = k.operable === false ? 'EN REVISIÓN' : 'RIESGO MEDIO'; motivo = 'Riesgo medio';
-            // retiene: false (p. ej. solo BDME, 25 nov): el servidor deja salir
-            // el envío, así que la ayuda no puede decir "en revisión".
-            ayuda = k.retiene === false
-                ? 'Hallazgos de riesgo medio que no impiden transferirle. Quedan a la vista de cumplimiento.'
-                : 'Hallazgos de riesgo medio. Queda en revisión de cumplimiento.';
         } else if (cat === 'sin_validar' && k.documentoNoEncontrado === true && !k.nombreReal) {
             // 9 nov: la Registraduría contestó que el número
             // no existe. La insignia decía solo "SIN VALIDAR" y nadie sabía
