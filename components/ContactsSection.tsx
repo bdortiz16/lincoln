@@ -794,6 +794,17 @@ export const ContactsSection: React.FC<{
 
         // En la ficha va todo en una línea: hay ancho y se lee de corrido.
         if (!corto) {
+            // Con el riesgo ya conocido y una fuente pendiente (23 dic): la
+            // insignia dice el riesgo y la fuente va debajo. «AML · FALTA UNA
+            // FUENTE · RIESGO MEDIO» se leía como un bloqueo.
+            if (motivo === 'Falta una fuente' && estado !== 'VERIFICANDO') {
+                return (
+                    <span title={ayuda} style={{ display: 'inline-block' }}>
+                        <span style={{ ...base, border: `1px solid ${tono.b}`, color: tono.c }}>AML · {estado}</span>
+                        <span style={{ display: 'block', fontSize: 10.5, color: '#878E88', marginTop: 4, paddingLeft: 2, lineHeight: 1.3 }}>Falta verificar una fuente</span>
+                    </span>
+                );
+            }
             // Cuando el motivo y el estado dicen lo mismo (riesgo medio que no
             // llega a bloquear) salía "AML · RIESGO MEDIO · RIESGO MEDIO".
             const cola = motivo && motivo.toUpperCase() !== estado
