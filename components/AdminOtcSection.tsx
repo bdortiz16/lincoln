@@ -1,13 +1,18 @@
 import React, { useState, useMemo, useEffect } from 'react';
-import { ArrowLeftRight, Search, Power, Pencil, Check, X, ArrowDownToLine, ArrowUpFromLine, Users, Landmark, RefreshCw, Zap } from 'lucide-react';
+import { ArrowLeftRight, Search, Power, Pencil, Check, X, ArrowDownToLine, ArrowUpFromLine, Users, Landmark, RefreshCw, Clock, SlidersHorizontal } from 'lucide-react';
 import { useDatabase } from '../context/DatabaseContext';
 import { callFinity, extractRate } from './FinitySection';
+import { llamarFuncion } from '../lib/edge';
+import { descargarXlsx } from '../lib/xlsx';
+import { useBusquedaClientes, conLocales } from './useBusquedaClientes';
 
 // ─────────────────────────────────────────────
-// AdminOtcSection — Panel "Contabilidad OTC" del admin de Empresas.
+// AdminOtcSection — "Ajustes · Finity", dentro de Mesa OTC.
 //
-// Primero pregunta el PARTNER con el que se opera la mesa — hoy Finity
-// (riel ACH); Mouv (Bre-B) queda "próximamente" hasta apificar su mesa.
+// Hasta el 11 dic preguntaba primero el riel (Finity, mesa manual, Mouv). El
+// dueño: Finity es el que manda, porque es de donde se consume la API; los
+// cierres manuales se operan en Cierres OTC. Ahora entra directo a Finity, y
+// el plazo de pago de la mesa vive acá mismo (PlazoManual).
 //
 // Dentro (Finity): en la esquina va la TASA BASE de Finity USD→COP — la
 // que sería "para todos" — y por cliente se define la COMISIÓN negociada;
@@ -21,6 +26,84 @@ import { callFinity, extractRate } from './FinitySection';
 // ─────────────────────────────────────────────
 
 const DEFAULT_FEE_PCT = 4;
+// Con el que arranca una cuenta a la que todavía no se le pactó el suyo. No es
+// una tarifa de lista: el margen de la mesa manual se acuerda cliente por
+// cliente, y esto solo evita que una cuenta quede sin margen por olvido.
+const DEFAULT_MANUAL_PCT = 0.5;
+
+// ─── Plazo de la mesa manual ────────────────────────────
+// Lo unico global de este riel: cuantos minutos tiene el cliente para pagar y
+// subir el comprobante. El MARGEN no vive aca — se pacta por cliente en la
+// tabla, porque no es una tarifa de lista sino un acuerdo con cada cuenta.
+const PlazoManual: React.FC = () => {
+    const [ventana, setVentana] = React.useState('');
+    const [guardado, setGuardado] = React.useState<number | null>(null);
+    const [msg, setMsg] = React.useState<{ ok: boolean; text: string } | null>(null);
+    const [guardando, setGuardando] = React.useState(false);
+
+    const leer = React.useCallback(async () => {
+        const r = await callOtcMesaAdmin('config_get');
+        if (r?.ok) { setGuardado(Number(r.ventanaMin)); setVentana(String(r.ventanaMin)); }
+    }, []);
+    React.useEffect(() => { leer(); }, [leer]);
+
+    const guardar = async () => {
+        setGuardando(true); setMsg(null);
+        const r = await callOtcMesaAdmin('config_set', { ventanaMin: parseFloat(String(ventana).replace(',', '.')) });
+        setGuardando(false);
+        if (r?.ok) { setMsg({ ok: true, text: 'Guardado' }); leer(); }
+        else setMsg({ ok: false, text: r?.error ?? 'No se pudo guardar' });
+    };
+
+    const cambio = guardado != null && String(guardado) !== String(ventana).trim();
+
+    return (
+        <div className="bg-white rounded-xl border border-slate-200 px-4 py-3 flex items-center gap-3 flex-wrap">
+            <Clock size={15} className="text-slate-400 shrink-0" />
+            <div className="min-w-0">
+                <p className="text-xs font-bold text-slate-700">Plazo para pagar</p>
+                <p className="text-[11px] text-slate-400">Desde que la mesa fija la tasa. Vencido, la solicitud se cancela sola.</p>
+            </div>
+            <div className="flex items-center gap-2 ml-auto">
+                <input
+                    value={ventana}
+                    onChange={e => { const v = e.target.value; if (/^[0-9]*$/.test(v)) setVentana(v); }}
+                    inputMode="numeric"
+                    className="w-16 h-9 px-2 text-center text-base font-bold tabular-nums text-slate-800 border border-slate-200 rounded-lg outline-none focus:border-[#4ADE80]"
+                />
+                <span className="text-xs text-slate-400 font-medium">min</span>
+                {cambio && (
+                    <button onClick={guardar} disabled={guardando}
+                        className="h-9 px-3 rounded-lg text-xs font-bold text-white bg-[#16A34A] hover:bg-[#0F766E] disabled:opacity-50">
+                        {guardando ? 'Guardando…' : 'Guardar'}
+                    </button>
+                )}
+                {msg && <span className={`text-[11px] font-bold ${msg.ok ? 'text-[#16A34A]' : 'text-red-600'}`}>{msg.text}</span>}
+            </div>
+        </div>
+    );
+};
+
+// Llamada a la edge de la mesa con la sesión del admin.
+async function callOtcMesaAdmin(action: string, body: Record<string, unknown> = {}): Promise<any> {
+    const SURL = (import.meta.env.VITE_SUPABASE_URL as string) || '';
+    const SKEY = (import.meta.env.VITE_SUPABASE_ANON_KEY as string) || '';
+    let token = SKEY;
+    try {
+        const k = Object.keys(localStorage).find(key => key.startsWith('sb-') && key.endsWith('-auth-token'));
+        if (k) { const d = JSON.parse(localStorage.getItem(k) || '{}'); if (d.access_token) token = d.access_token; }
+    } catch { /* sin sesión */ }
+    try {
+        const r = await fetch(`${SURL}/functions/v1/otc-mesa`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', apikey: SKEY, Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ action, ...body }),
+        });
+        return await r.json().catch(() => null);
+    } catch (e: any) {
+        return { ok: false, error: String(e?.message ?? e) };
+    }
+}
 
 const isOtcConvertTx = (t: any) => t.type === 'convert' && (t.source === 'MOUV' || t.source === 'FINITY' || t.gasfree === true);
 
@@ -60,25 +143,62 @@ export const AdminOtcSection: React.FC = () => {
     const [savingId, setSavingId] = useState<string | null>(null);
     const [saveMsg, setSaveMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
-    // ── Partner de la mesa: se pregunta ANTES de mostrar el panel ──
-    const [partner, setPartner] = useState<'finity' | null>(null);
+    // ── Partner de la mesa ──
+    // Desde el 11 dic no se pregunta: Finity es el riel del que se consume la
+    // API y el que manda en la mesa (pedido del dueño: "dejar uno solo"). La
+    // mesa manual y Mouv salieron de acá: los cierres se operan en Cierres
+    // OTC, y el plazo y el margen manual por cliente quedaron en esta misma
+    // pantalla.
+    const partner = 'finity' as const;
 
     // ── Tasa BASE de Finity USD→COP (la "para todos", en la esquina) ──
     const [baseRate, setBaseRate] = useState<number | null>(null);
     const [rateLoading, setRateLoading] = useState(false);
     const [rateErr, setRateErr] = useState<string | null>(null);
+    // La tasa del PROVEEDOR, sin el ajuste de Lincoin. El servidor solo la
+    // manda al admin: al cliente le llega la tasa ya ajustada, que es la que
+    // se le aplica.
+    const [rateProveedor, setRateProveedor] = useState<number | null>(null);
     const loadBaseRate = async () => {
         if (!currentUser?.id || rateLoading) return;
         setRateLoading(true); setRateErr(null);
         try {
             const r = await callFinity('rates', currentUser.id, { query: { from: 'USD', to: 'COP' } });
             const v = extractRate(r?.data);
+            const bruta = Number(r?.rateBruta);
+            setRateProveedor(Number.isFinite(bruta) && bruta > 0 ? bruta : null);
             if (v != null && isFinite(v) && v > 0) setBaseRate(v);
             else setRateErr(`Finity no devolvió tasa (${r?.status ?? '—'}).`);
         } catch (e: any) { setRateErr(String(e?.message ?? e)); }
         setRateLoading(false);
     };
-    useEffect(() => { if (partner === 'finity') loadBaseRate(); }, [partner, currentUser?.id]);
+    useEffect(() => { loadBaseRate(); }, [currentUser?.id]);
+
+    // ── Ajuste de la tasa: los "puntos" que se le bajan al proveedor ──
+    const [ajuste, setAjuste] = useState<{ finityCop: number; mouvCop: number } | null>(null);
+    const [ajusteEdit, setAjusteEdit] = useState<string>('');
+    const [ajusteBusy, setAjusteBusy] = useState(false);
+    const [ajusteMsg, setAjusteMsg] = useState<{ ok: boolean; text: string } | null>(null);
+    const cargarAjuste = async () => {
+        const r = await llamarFuncion('admin-data', { action: 'otc_ajuste_get' });
+        if (r?.ok && r.ajuste) {
+            setAjuste({ finityCop: Number(r.ajuste.finityCop) || 0, mouvCop: Number(r.ajuste.mouvCop) || 0 });
+            setAjusteEdit(String(Number(r.ajuste.finityCop) || 0));
+        }
+    };
+    useEffect(() => { cargarAjuste(); }, []);
+    const guardarAjuste = async () => {
+        if (ajusteBusy) return;
+        const n = Number(String(ajusteEdit).replace(',', '.'));
+        if (!Number.isFinite(n) || n < 0) { setAjusteMsg({ ok: false, text: 'Escribe un número de pesos, 0 o más.' }); return; }
+        setAjusteBusy(true); setAjusteMsg(null);
+        const r = await llamarFuncion('admin-data', { action: 'otc_ajuste_set', finityCop: n, mouvCop: ajuste?.mouvCop ?? 0 });
+        setAjusteBusy(false);
+        if (!r?.ok) { setAjusteMsg({ ok: false, text: r?.error ?? 'No se pudo guardar.' }); return; }
+        setAjuste({ finityCop: Number(r.ajuste.finityCop) || 0, mouvCop: Number(r.ajuste.mouvCop) || 0 });
+        setAjusteMsg({ ok: true, text: 'Ajuste guardado. Ya aplica para todos.' });
+        loadBaseRate();
+    };
 
     const clientRateOf = (feePct: number): number | null =>
         baseRate != null ? baseRate * (1 - feePct / 100) : null;
@@ -93,13 +213,18 @@ export const AdminOtcSection: React.FC = () => {
     // clientes son cuentas personales; el filtro viejo de "solo empresas"
     // dejaba la tabla vacía.
     const businesses = allUsers.filter((u: any) => u.role !== 'admin');
-    const filtered = businesses.filter((u: any) => {
+    // Lo cargado que coincide, más lo que encuentra el servidor en toda la
+    // base (el panel no tiene a todos los clientes en memoria).
+    const idsBuscados = useBusquedaClientes(q, 40);
+    const filtered = conLocales(idsBuscados, allUsers, businesses.filter((u: any) => {
         if (!q) return true;
         const s = q.toLowerCase();
         return (u.name ?? '').toLowerCase().includes(s) || (u.email ?? '').toLowerCase().includes(s) || (u.id ?? '').toLowerCase().includes(s);
-    });
+    })).filter((u: any) => u.role !== 'admin');
 
-    const otcConfigOf = (u: any) => (u.otcConfig ?? u.raw_data?.otcConfig ?? {}) as { enabled?: boolean; feePct?: number };
+    const [manualEdit, setManualEdit] = useState<{ userId: string; value: string } | null>(null);
+
+    const otcConfigOf = (u: any) => (u.otcConfig ?? u.raw_data?.otcConfig ?? {}) as { enabled?: boolean; feePct?: number; manualPct?: number };
 
     // Escritura DIRECTA a raw_data (updateUserRawData): el update de perfil
     // completo se estrellaba contra el candado de columnas sensibles cuando
@@ -126,6 +251,24 @@ export const AdminOtcSection: React.FC = () => {
                 ? { ok: true, text: `✅ Comisión de ${u.name ?? u.email} guardada: ${next}%.` }
                 : { ok: false, text: 'La comisión NO quedó guardada en el servidor. Reintenta; si persiste, vuelve a iniciar sesión.' });
             if (ok) setFeeEdit(null);
+        } finally { setSavingId(null); }
+    };
+
+    // Comision de la MESA MANUAL para este cliente. Mismo camino que saveFee
+    // (escritura directa a raw_data) porque el update de perfil completo se
+    // estrella contra el candado de columnas sensibles.
+    const saveManual = async (u: any) => {
+        if (!manualEdit || manualEdit.userId !== u.id) return;
+        const next = parseFloat(manualEdit.value.replace(',', '.'));
+        if (isNaN(next) || next < 0 || next > 5) { setSaveMsg({ ok: false, text: 'Comisión inválida — escribe un % entre 0 y 5 (ej: 0.5).' }); return; }
+        const cfg = otcConfigOf(u);
+        setSavingId(u.id); setSaveMsg(null);
+        try {
+            const ok = await updateUserRawData(u.id, { otcConfig: { ...cfg, manualPct: next } });
+            setSaveMsg(ok
+                ? { ok: true, text: `✅ Comisión de mesa manual de ${u.name ?? u.email} guardada: ${next}%.` }
+                : { ok: false, text: 'La comisión NO quedó guardada en el servidor. Reintenta.' });
+            if (ok) setManualEdit(null);
         } finally { setSavingId(null); }
     };
 
@@ -171,6 +314,63 @@ export const AdminOtcSection: React.FC = () => {
         return Array.from(map.values()).sort((a, b) => achBalanceOf(b.user) - achBalanceOf(a.user));
     }, [otcTxs, businesses]);
 
+    // ── Por cliente y por mes ────────────────────────────────────────
+    // Cuánto convirtió cada cliente en cada mes: USDT recibido, COP
+    // acreditado, operaciones y tasa promedio (COP / USDT). Lo rechazado no
+    // cuenta. Los meses son los que tienen movimientos, el más reciente
+    // primero.
+    const claveMes = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const rotMes = (k: string) => { const [y, m] = k.split('-').map(Number); return new Date(y, m - 1, 1).toLocaleDateString('es-CO', { month: 'long', year: 'numeric' }); };
+    const porMes = useMemo(() => {
+        const m = new Map<string, Map<string, { usdt: number; cop: number; count: number }>>();
+        otcTxs.forEach((t: any) => {
+            if (t.status === 'Rechazado' || !t.createdAt) return;
+            const k = claveMes(new Date(t.createdAt));
+            if (!m.has(k)) m.set(k, new Map());
+            const porCli = m.get(k)!;
+            const e = porCli.get(t.userId) ?? { usdt: 0, cop: 0, count: 0 };
+            e.usdt += Number(t.usdtOut ?? t.fromAmount ?? 0);
+            e.cop += Number(t.amount ?? 0);
+            e.count++;
+            porCli.set(t.userId, e);
+        });
+        return m;
+    }, [otcTxs]);
+    const mesesConDatos = useMemo(() => Array.from(porMes.keys()).sort().reverse(), [porMes]);
+    const [mesSel, setMesSel] = useState<string>('');
+    const mesActivo = mesSel && porMes.has(mesSel) ? mesSel : (mesesConDatos[0] ?? claveMes(new Date()));
+    const filasMes = useMemo(() => {
+        const porCli = porMes.get(mesActivo) ?? new Map();
+        return Array.from(porCli.entries())
+            .map(([uid, v]) => ({ uid, user: usersById.get(uid), ...v }))
+            .sort((a, b) => b.cop - a.cop);
+    }, [porMes, mesActivo, usersById]);
+    const totalMes = filasMes.reduce((a, f) => ({ usdt: a.usdt + f.usdt, cop: a.cop + f.cop, count: a.count + f.count }), { usdt: 0, cop: 0, count: 0 });
+    const nombreCli = (uid: string) => { const u: any = usersById.get(uid); return u?.name || u?.company_name || u?.email || uid; };
+    const excelPorMes = () => {
+        const meses = [...mesesConDatos].reverse();
+        const clientes = Array.from(new Set<string>(otcTxs.map((t: any) => String(t.userId)))).filter(uid => meses.some(k => porMes.get(k)?.has(uid)));
+        const filas: (string | number | null)[][] = [['Mes', 'Cliente', 'Correo', 'Operaciones', 'USDT recibido', 'COP acreditado', 'Tasa promedio (COP/USDT)']];
+        for (const k of meses) {
+            for (const uid of clientes) {
+                const v = porMes.get(k)?.get(uid);
+                if (!v) continue;
+                const u: any = usersById.get(uid);
+                filas.push([rotMes(k), nombreCli(uid), u?.email ?? '', v.count, Math.round(v.usdt * 100) / 100, Math.round(v.cop), v.usdt > 0 ? Math.round((v.cop / v.usdt) * 100) / 100 : null]);
+            }
+        }
+        // Matriz: un cliente por fila, COP de cada mes en columnas.
+        const matriz: (string | number | null)[][] = [['Cliente', ...meses.map(rotMes), 'Total']];
+        for (const uid of clientes) {
+            const vals = meses.map(k => Math.round(porMes.get(k)?.get(uid)?.cop ?? 0));
+            matriz.push([nombreCli(uid), ...vals, vals.reduce((a, b) => a + b, 0)]);
+        }
+        descargarXlsx(`lincoin-otc-por-cliente-y-mes-${new Date().toISOString().slice(0, 10)}.xlsx`, [
+            { nombre: 'Por cliente y mes', filas, anchos: [18, 34, 30, 12, 16, 18, 22] },
+            { nombre: 'COP por mes', filas: matriz, anchos: [34, ...meses.map(() => 18), 18] },
+        ]);
+    };
+
     const dailyData = useMemo(() => {
         const now = new Date();
         const days: { label: string; value: number }[] = [];
@@ -201,46 +401,14 @@ export const AdminOtcSection: React.FC = () => {
         return months;
     }, [otcTxs]);
 
-    // ── Puerta de PARTNER: se elige con quién se opera la mesa ──
-    if (partner === null) {
-        return (
-            <div className="animate-in fade-in duration-300 max-w-2xl">
-                <h3 className="font-bold text-slate-800 text-lg flex items-center gap-2">
-                    <ArrowLeftRight size={20} className="text-[#16A34A]" /> Contabilidad OTC
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5 mb-5">¿Con qué partner vas a operar la mesa?</p>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                    <button onClick={() => setPartner('finity')}
-                        className="text-left bg-white rounded-2xl border-2 border-[#4ADE80] p-5 hover:bg-green-50/50 transition-colors shadow-sm">
-                        <div className="flex items-center gap-2">
-                            <span className="w-9 h-9 rounded-xl bg-green-50 text-[#16A34A] flex items-center justify-center"><Landmark size={17} /></span>
-                            <span className="font-black text-slate-800 text-base">Finity</span>
-                            <span className="ml-auto text-[9px] font-bold tracking-wider text-[#16A34A] border border-green-300 rounded-full px-2 py-0.5">DISPONIBLE</span>
-                        </div>
-                        <p className="text-xs text-slate-500 mt-2.5 leading-relaxed">Riel <b>ACH</b> · conversión automática USDT → COP. Tasa base de Finity + comisión negociada por cliente.</p>
-                    </button>
-                    <div className="text-left bg-slate-50 rounded-2xl border border-slate-200 p-5 opacity-70 cursor-not-allowed">
-                        <div className="flex items-center gap-2">
-                            <span className="w-9 h-9 rounded-xl bg-slate-100 text-slate-400 flex items-center justify-center"><Zap size={17} /></span>
-                            <span className="font-black text-slate-600 text-base">Mouv</span>
-                            <span className="ml-auto text-[9px] font-bold tracking-wider text-slate-400 border border-slate-300 rounded-full px-2 py-0.5">PRÓXIMAMENTE</span>
-                        </div>
-                        <p className="text-xs text-slate-400 mt-2.5 leading-relaxed">Riel <b>Bre-B</b> · la mesa Mouv aún no está apificada — se opera manual.</p>
-                    </div>
-                </div>
-            </div>
-        );
-    }
-
     return (
         <div className="space-y-10 animate-in fade-in duration-300">
             {/* ── Configuración por cliente ───────────────────────────── */}
             <div className="space-y-6">
                 <div className="flex flex-wrap items-start justify-between gap-4">
                     <div>
-                        <button onClick={() => setPartner(null)} className="text-[11px] text-slate-400 hover:text-slate-600 font-bold mb-1">← Cambiar partner</button>
                         <h3 className="font-bold text-slate-800 text-lg flex items-center gap-2">
-                            <ArrowLeftRight size={20} className="text-[#16A34A]" /> OTC · Partner Finity (ACH) por cliente
+                            <SlidersHorizontal size={20} className="text-[#16A34A]" /> Ajustes · Finity
                         </h3>
                         <p className="text-xs text-slate-500 mt-0.5 max-w-xl">
                             Activa el servicio y define la comisión de cada empresa. La <b>tasa cliente</b> resultante (base − comisión) es exactamente la que esa empresa ve en su convertidor ACH.
@@ -259,7 +427,76 @@ export const AdminOtcSection: React.FC = () => {
                         ) : (
                             <p className="text-sm font-bold text-slate-400 py-1">{rateLoading ? 'Consultando…' : (rateErr ?? '—')}</p>
                         )}
-                        <p className="text-[9px] text-slate-500">Tasa base (sin comisión) — aplica para todos</p>
+                        {/* Esta tarjeta muestra la tasa YA con los puntos
+                            bajados — es la que ve el cliente. La del proveedor,
+                            sin tocar, está en la tarjeta de abajo. */}
+                        <p className="text-[9px] text-slate-500">
+                            {ajuste && ajuste.finityCop > 0
+                                ? `Con ${ajuste.finityCop} COP bajados — sin comisión del cliente`
+                                : 'Tasa base (sin comisión) — aplica para todos'}
+                        </p>
+                    </div>
+                </div>
+
+                {/* ── Tasas de los proveedores y los puntos que se les bajan ── */}
+                <div style={{ background: '#0C0E0D', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 14, padding: '18px 20px', fontFamily: "'Archivo', system-ui, sans-serif" }}>
+                    <p style={{ fontSize: 13.5, fontWeight: 700, color: '#F4F4F2', margin: 0 }}>Tasa de Finity</p>
+                    <p style={{ fontSize: 12, color: '#878E88', margin: '4px 0 0', lineHeight: 1.5, maxWidth: 620 }}>
+                        Los puntos que le bajes a la tasa del proveedor son el margen de Lincoin. Se aplican
+                        en el servidor: el cliente ve la tasa ya bajada y recibe según esa misma tasa.
+                    </p>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2" style={{ gap: 12, marginTop: 14 }}>
+                        {/* FINITY */}
+                        <div style={{ background: '#121413', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 12, padding: '14px 16px' }}>
+                            <div className="flex items-center justify-between" style={{ gap: 8 }}>
+                                <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: '1.2px', color: '#878E88' }}>FINITY · ACH</span>
+                                <button onClick={loadBaseRate} title="Actualizar" style={{ color: '#878E88' }} className="hover:text-[#F4F4F2] transition-colors">
+                                    <RefreshCw size={12} className={rateLoading ? 'animate-spin' : ''} />
+                                </button>
+                            </div>
+                            <div style={{ marginTop: 10 }}>
+                                <p style={{ fontSize: 11.5, color: '#878E88', margin: 0 }}>Tasa del proveedor</p>
+                                <p style={{ fontSize: 19, fontWeight: 800, color: '#F4F4F2', margin: '2px 0 0' }}>
+                                    {rateProveedor != null ? rateProveedor.toLocaleString('es-CO', { maximumFractionDigits: 2 }) : (rateLoading ? '…' : '—')}
+                                </p>
+                            </div>
+                            <div className="flex items-end" style={{ gap: 8, marginTop: 12 }}>
+                                <label style={{ flex: 1 }}>
+                                    <span style={{ display: 'block', fontSize: 11.5, color: '#878E88', marginBottom: 4 }}>Puntos que se le bajan (COP por dólar)</span>
+                                    <input value={ajusteEdit} onChange={e => { setAjusteEdit(e.target.value.replace(/[^\d.,]/g, '')); setAjusteMsg(null); }}
+                                        inputMode="decimal" placeholder="0"
+                                        style={{ width: '100%', height: 38, padding: '0 11px', borderRadius: 9, background: '#0A0C0B', border: '1px solid rgba(255,255,255,0.14)', color: '#F4F4F2', fontSize: 14, fontWeight: 700, outline: 'none' }} />
+                                </label>
+                                <button onClick={guardarAjuste} disabled={ajusteBusy}
+                                    className="hover:bg-white/[0.09] transition-colors"
+                                    style={{ height: 38, padding: '0 16px', borderRadius: 9, background: 'rgba(255,255,255,0.055)', border: '1px solid rgba(255,255,255,0.14)', color: '#F4F4F2', fontSize: 13, fontWeight: 700, opacity: ajusteBusy ? 0.6 : 1 }}>
+                                    {ajusteBusy ? 'Guardando…' : 'Guardar'}
+                                </button>
+                            </div>
+                            {/* El resultado, a la vista antes de guardar: es la
+                                diferencia entre bajar 5 pesos y bajar 500. */}
+                            {rateProveedor != null && (
+                                <p style={{ fontSize: 12, color: '#878E88', marginTop: 10, lineHeight: 1.5 }}>
+                                    Queda en{' '}
+                                    <b style={{ color: '#4ADE80' }}>
+                                        {Math.max(0, rateProveedor - (Number(String(ajusteEdit).replace(',', '.')) || 0)).toLocaleString('es-CO', { maximumFractionDigits: 2 })} COP
+                                    </b>
+                                    {' '}por dólar. Es la tasa de referencia que ve el cliente.
+                                </p>
+                            )}
+                            {ajusteMsg && (
+                                <p style={{ fontSize: 11.5, marginTop: 8, color: ajusteMsg.ok ? '#4ADE80' : '#F87171', lineHeight: 1.45 }}>{ajusteMsg.text}</p>
+                            )}
+                            {ajuste && (
+                                <p style={{ fontSize: 11, color: 'rgba(244,244,242,0.45)', marginTop: 6 }}>Guardado hoy: {ajuste.finityCop} COP por dólar.</p>
+                            )}
+                        </div>
+
+                        {/* El plazo para pagar un cierre. Vivía en la pantalla de
+                            «Mesa manual», que salió el 11 dic: sin esto no
+                            había dónde cambiarlo. */}
+                        <div className="flex flex-col"><PlazoManual /></div>
                     </div>
                 </div>
 
@@ -280,8 +517,9 @@ export const AdminOtcSection: React.FC = () => {
                             <tr>
                                 <th className="text-left px-4 py-3">Empresa</th>
                                 <th className="text-center px-4 py-3">Estado OTC</th>
-                                <th className="text-right px-4 py-3">Comisión (%)</th>
+                                <th className="text-right px-4 py-3">Comisión ACH (%)</th>
                                 <th className="text-right px-4 py-3">Tasa cliente (USD→COP)</th>
+                                <th className="text-right px-4 py-3">Mesa manual (%)</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -349,11 +587,57 @@ export const AdminOtcSection: React.FC = () => {
                                                 <span className="text-xs text-slate-300">{rateLoading ? '…' : 'sin tasa base'}</span>
                                             )}
                                         </td>
+                                        {/* Mesa manual: otro riel, otra comisión. Se edita igual
+                                            que la de ACH y sale del mismo raw_data.otcConfig. */}
+                                        <td className="px-4 py-3 text-right">
+                                            {manualEdit?.userId === u.id ? (
+                                                <div className="inline-flex items-center gap-2 bg-white border-2 border-[#4ADE80] rounded-xl pl-3 pr-1.5 py-1 shadow-sm shadow-green-100">
+                                                    <input autoFocus type="text" inputMode="decimal" placeholder="0.25" value={manualEdit.value}
+                                                        onChange={e => { const v = e.target.value; if (/^[0-9]*[.,]?[0-9]*$/.test(v)) setManualEdit({ userId: u.id, value: v }); }}
+                                                        onKeyDown={e => { if (e.key === 'Enter') saveManual(u); if (e.key === 'Escape') setManualEdit(null); }}
+                                                        className="w-16 bg-transparent text-right text-base font-bold text-slate-800 outline-none tabular-nums" />
+                                                    <span className="text-sm text-slate-400 font-medium">%</span>
+                                                    <div className="flex items-center gap-1 pl-2 ml-1 border-l border-slate-200">
+                                                        <button onClick={() => saveManual(u)} disabled={savingId === u.id} className="w-7 h-7 flex items-center justify-center rounded-full bg-[#16A34A] text-white hover:bg-[#0F766E] transition-colors disabled:opacity-50" title="Guardar">
+                                                            <Check size={14} />
+                                                        </button>
+                                                        <button onClick={() => setManualEdit(null)} className="w-7 h-7 flex items-center justify-center rounded-full bg-slate-100 text-slate-500 hover:bg-slate-200 hover:text-slate-700 transition-colors" title="Cancelar">
+                                                            <X size={14} />
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            ) : (() => {
+                                                // Distinguir "tiene 0% pactado" de "todavía sin
+                                                // pactar" — son cosas distintas y confundirlas es
+                                                // justamente cobrarle a quien no se le debe cobrar.
+                                                const propio = typeof cfg.manualPct === 'number' && !isNaN(cfg.manualPct);
+                                                const efectivo = propio ? Number(cfg.manualPct) : DEFAULT_MANUAL_PCT;
+                                                return (
+                                                    <button
+                                                        onClick={() => setManualEdit({ userId: u.id, value: String(efectivo) })}
+                                                        className="inline-flex items-center gap-2 group"
+                                                        title="Comisión de la mesa manual para este cliente"
+                                                    >
+                                                        <span className="text-right">
+                                                            <span className={`block text-base font-bold tabular-nums transition-colors ${propio ? 'text-slate-800' : 'text-slate-400'} group-hover:text-[#16A34A]`}>
+                                                                {efectivo}%
+                                                            </span>
+                                                            <span className={`block text-[9px] ${propio ? 'text-[#16A34A]' : 'text-slate-400'}`}>
+                                                                {propio ? 'pactado' : 'sin pactar'}
+                                                            </span>
+                                                        </span>
+                                                        <span className="w-7 h-7 flex items-center justify-center rounded-full text-slate-400 bg-slate-50 group-hover:bg-[#16A34A] group-hover:text-white transition-colors">
+                                                            <Pencil size={13} />
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })()}
+                                        </td>
                                     </tr>
                                 );
                             })}
                             {filtered.length === 0 && (
-                                <tr><td colSpan={4} className="px-4 py-10 text-center text-slate-400 text-sm">Sin clientes registrados todavía.</td></tr>
+                                <tr><td colSpan={5} className="px-4 py-10 text-center text-slate-400 text-sm">Sin clientes registrados todavía.</td></tr>
                             )}
                         </tbody>
                     </table>
@@ -395,11 +679,11 @@ export const AdminOtcSection: React.FC = () => {
                 </div>
             </div>
 
-            {/* ── Contabilidad ────────────────────────────────────────── */}
+            {/* ── Movimientos del canal ───────────────────────────────── */}
             <div className="space-y-6 pt-6 border-t border-slate-200">
                 <div>
                     <h3 className="font-bold text-slate-800 text-lg flex items-center gap-2">
-                        <Landmark size={20} className="text-[#16A34A]" /> Contabilidad OTC · Canal Finity (ACH)
+                        <Landmark size={20} className="text-[#16A34A]" /> Movimientos · Canal Finity (ACH)
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
                         USDT recibido y COP acreditado por conversiones OTC, saldo ACH de cada cliente, y el historial de movimientos.
@@ -482,6 +766,57 @@ export const AdminOtcSection: React.FC = () => {
                             ))}
                             {perUserReport.length === 0 && (
                                 <tr><td colSpan={4} className="px-4 py-10 text-center text-slate-400 text-sm">Sin clientes registrados todavía.</td></tr>
+                            )}
+                        </tbody>
+                    </table>
+                </div>
+
+
+                {/* Por cliente y por mes */}
+                <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
+                    <div className="px-4 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wide">Por cliente · {rotMes(mesActivo)}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <select value={mesActivo} onChange={e => setMesSel(e.target.value)} className="text-xs font-bold text-slate-700 border border-slate-200 rounded-lg px-2.5 py-1.5 bg-white">
+                                {(mesesConDatos.length ? mesesConDatos : [mesActivo]).map(k => <option key={k} value={k}>{rotMes(k)}</option>)}
+                            </select>
+                            <button onClick={excelPorMes} disabled={!mesesConDatos.length} className="text-xs font-bold text-slate-700 border border-slate-200 rounded-lg px-3 py-1.5 hover:bg-slate-50 disabled:opacity-40">Descargar Excel (todos los meses)</button>
+                        </div>
+                    </div>
+                    <table className="w-full text-sm">
+                        <thead className="bg-slate-50 text-slate-500 text-xs uppercase tracking-wider">
+                            <tr>
+                                <th className="text-left px-4 py-3">Empresa</th>
+                                <th className="text-right px-4 py-3">Operaciones</th>
+                                <th className="text-right px-4 py-3">USDT recibido</th>
+                                <th className="text-right px-4 py-3">COP acreditado</th>
+                                <th className="text-right px-4 py-3">Tasa promedio</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {filasMes.map(f => (
+                                <tr key={f.uid} className="border-t border-slate-100">
+                                    <td className="px-4 py-3">
+                                        <p className="font-bold text-slate-800">{nombreCli(f.uid)}</p>
+                                        <p className="text-xs text-slate-400">{(f.user as any)?.email ?? ''}</p>
+                                    </td>
+                                    <td className="px-4 py-3 text-right tabular-nums text-slate-600">{f.count}</td>
+                                    <td className="px-4 py-3 text-right tabular-nums text-slate-700">{fmtUsdt(f.usdt)}</td>
+                                    <td className="px-4 py-3 text-right tabular-nums font-bold text-slate-800">${fmtCop(f.cop)}</td>
+                                    <td className="px-4 py-3 text-right tabular-nums text-slate-600">{f.usdt > 0 ? `$${(f.cop / f.usdt).toLocaleString('es-CO', { maximumFractionDigits: 2 })}` : '—'}</td>
+                                </tr>
+                            ))}
+                            {filasMes.length > 0 && (
+                                <tr className="border-t-2 border-slate-200 bg-slate-50">
+                                    <td className="px-4 py-3 font-black text-slate-800">Total del mes</td>
+                                    <td className="px-4 py-3 text-right tabular-nums font-bold text-slate-800">{totalMes.count}</td>
+                                    <td className="px-4 py-3 text-right tabular-nums font-bold text-slate-800">{fmtUsdt(totalMes.usdt)}</td>
+                                    <td className="px-4 py-3 text-right tabular-nums font-black text-slate-800">${fmtCop(totalMes.cop)}</td>
+                                    <td className="px-4 py-3 text-right tabular-nums text-slate-600">{totalMes.usdt > 0 ? `$${(totalMes.cop / totalMes.usdt).toLocaleString('es-CO', { maximumFractionDigits: 2 })}` : '—'}</td>
+                                </tr>
+                            )}
+                            {filasMes.length === 0 && (
+                                <tr><td colSpan={5} className="px-4 py-10 text-center text-slate-400 text-sm">Sin conversiones OTC en {rotMes(mesActivo)}.</td></tr>
                             )}
                         </tbody>
                     </table>

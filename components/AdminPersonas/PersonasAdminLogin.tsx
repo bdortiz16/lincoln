@@ -1,9 +1,13 @@
-import React, { useState } from 'react';
-import { Eye, EyeOff, Terminal, AlertTriangle, Lock } from 'lucide-react';
-import { supabasePersonas, isSupabasePersonasConfigured } from '../../lib/supabaseClient';
+import React from 'react';
+import { Terminal, AlertTriangle } from 'lucide-react';
+import { supabasePersonas, isSupabasePersonasConfigured, personasAuth } from '../../lib/supabaseClient';
+import { entrarConProveedor, type ProveedorIngreso } from '../../lib/ingreso';
+import { BotonesIngreso } from '../BotonesIngreso';
 
 interface PersonasAdminLoginProps {
     onLoginSuccess: () => void;
+    /** Por qué se cerró la sesión (p. ej. se abrió con contraseña). */
+    aviso?: string | null;
 }
 
 const BG = '#070808';      // navy más oscuro que la web de Empresas
@@ -21,52 +25,17 @@ const TEXT_MUTED = '#64748B';
  *  - Sin logo LINCOIN grande (para no confundirse con la web pública)
  *  - Etiquetas claras: BACKEND · PERSONAS · ADMIN
  */
-export const PersonasAdminLogin: React.FC<PersonasAdminLoginProps> = ({ onLoginSuccess }) => {
-    const [email, setEmail] = useState('');
-    const [password, setPassword] = useState('');
-    const [showPassword, setShowPassword] = useState(false);
-    const [loading, setLoading] = useState(false);
-    const [error, setError] = useState<string | null>(null);
-
-    const handleLogin = async () => {
-        setError(null);
-        if (!isSupabasePersonasConfigured) {
-            setError('Supabase Personas no está configurado. Revisa VITE_SUPABASE_PERSONAS_URL y VITE_SUPABASE_PERSONAS_ANON_KEY en Vercel.');
-            return;
-        }
-        if (!email.trim() || !password) {
-            setError('Ingresa correo y contraseña.');
-            return;
-        }
-        setLoading(true);
-        try {
-            const { data: authData, error: authError } = await supabasePersonas.auth.signInWithPassword({
-                email: email.trim(),
-                password,
-            });
-            if (authError) throw authError;
-            if (!authData.user) throw new Error('No se pudo iniciar sesión.');
-
-            // Verificar admin_role en la DB de Personas
-            const { data: profile, error: profileError } = await supabasePersonas
-                .from('users')
-                .select('admin_role')
-                .eq('id', authData.user.id)
-                .maybeSingle();
-
-            if (profileError) throw profileError;
-            if (!profile?.admin_role) {
-                await supabasePersonas.auth.signOut();
-                throw new Error('Esta cuenta no tiene permisos de administrador.');
-            }
-
-            onLoginSuccess();
-        } catch (err: any) {
-            setError(err?.message || 'Error al iniciar sesión.');
-        } finally {
-            setLoading(false);
-        }
-    };
+// 22 dic, el dueño: "solo sea por Google o Apple en todos lados". Aquí ya no
+// hay correo ni contraseña. Al volver del proveedor, PersonasAdminApp lee la
+// sesión y revisa admin_role como siempre (onLoginSuccess ya no hace falta:
+// la página se recarga al volver).
+export const PersonasAdminLogin: React.FC<PersonasAdminLoginProps> = ({ aviso = null }) => {
+    const error = !isSupabasePersonasConfigured
+        ? 'Supabase Personas no está configurado. Revisa VITE_SUPABASE_PERSONAS_URL y VITE_SUPABASE_PERSONAS_ANON_KEY en las variables de compilación del hosting (Cloudflare → Worker lincoln).'
+        : aviso;
+    const entrar = (p: ProveedorIngreso) => entrarConProveedor(supabasePersonas as any, p, {
+        url: personasAuth.url, anon: personasAuth.anon, redirectTo: `${window.location.origin}/admin-personas`,
+    });
 
     return (
         <div
@@ -84,7 +53,7 @@ export const PersonasAdminLogin: React.FC<PersonasAdminLoginProps> = ({ onLoginS
                     <div className="flex items-center gap-2 mb-3">
                         <Terminal size={14} color={TEAL} />
                         <span style={{ color: TEAL, fontSize: '11px', letterSpacing: '0.2em' }}>
-                            LINCOIN · INTERNAL
+                            Lincoin · INTERNAL
                         </span>
                     </div>
                     <h1 className="text-white font-bold" style={{ fontSize: '20px', letterSpacing: '-0.01em' }}>
@@ -129,88 +98,10 @@ export const PersonasAdminLogin: React.FC<PersonasAdminLoginProps> = ({ onLoginS
                             </div>
                         )}
 
-                        <label
-                            className="block mb-1.5"
-                            style={{ color: TEAL, fontSize: '10px', letterSpacing: '0.15em' }}
-                        >
-                            $ EMAIL
-                        </label>
-                        <input
-                            type="email"
-                            value={email}
-                            onChange={(e) => setEmail(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
-                            placeholder="correo@empresa.com"
-                            className="w-full px-3 py-2.5 rounded-md outline-none transition-colors mb-4"
-                            style={{
-                                backgroundColor: BG,
-                                border: `1px solid ${BORDER}`,
-                                color: 'white',
-                                fontSize: '13px',
-                                fontFamily: 'inherit',
-                            }}
-                            autoComplete="email"
-                        />
-
-                        <label
-                            className="block mb-1.5"
-                            style={{ color: TEAL, fontSize: '10px', letterSpacing: '0.15em' }}
-                        >
-                            $ PASSWORD
-                        </label>
-                        <div className="relative mb-6">
-                            <input
-                                type={showPassword ? 'text' : 'password'}
-                                value={password}
-                                onChange={(e) => setPassword(e.target.value)}
-                                onKeyDown={(e) => e.key === 'Enter' && handleLogin()}
-                                placeholder="••••••••"
-                                className="w-full px-3 py-2.5 pr-10 rounded-md outline-none transition-colors"
-                                style={{
-                                    backgroundColor: BG,
-                                    border: `1px solid ${BORDER}`,
-                                    color: 'white',
-                                    fontSize: '13px',
-                                    fontFamily: 'inherit',
-                                }}
-                                autoComplete="current-password"
-                            />
-                            <button
-                                type="button"
-                                onClick={() => setShowPassword(!showPassword)}
-                                className="absolute right-2.5 top-1/2 -translate-y-1/2 transition-colors hover:text-white"
-                                style={{ color: TEXT_MUTED }}
-                                aria-label={showPassword ? 'Ocultar' : 'Mostrar'}
-                            >
-                                {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
-                            </button>
+                        <p className="mb-4" style={{ color: TEAL, fontSize: '10px', letterSpacing: '0.15em' }}>$ AUTENTICAR CON</p>
+                        <div style={{ fontFamily: "'Archivo', system-ui, sans-serif" }}>
+                            <BotonesIngreso onProveedor={entrar} deshabilitado={!isSupabasePersonasConfigured} />
                         </div>
-
-                        <button
-                            onClick={handleLogin}
-                            disabled={loading}
-                            className="w-full font-bold rounded-md transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-                            style={{
-                                backgroundColor: TEAL,
-                                color: BG,
-                                padding: '11px',
-                                fontSize: '13px',
-                                fontFamily: 'inherit',
-                                letterSpacing: '0.05em',
-                            }}
-                        >
-                            {loading ? (
-                                <>
-                                    <div className="w-3.5 h-3.5 border-2 border-slate-900/30 border-t-slate-900 rounded-full animate-spin" />
-                                    AUTENTICANDO…
-                                </>
-                            ) : (
-                                <>
-                                    <Lock size={14} />
-                                    AUTENTICAR
-                                </>
-                            )}
-                        </button>
                     </div>
 
                     {/* Footer del card */}
@@ -231,7 +122,7 @@ export const PersonasAdminLogin: React.FC<PersonasAdminLoginProps> = ({ onLoginS
                 <div className="mt-6 text-center">
                     <p style={{ color: TEXT_MUTED, fontSize: '11px', lineHeight: 1.6 }}>
                         Acceso restringido a personal autorizado.<br />
-                        Las credenciales son distintas a las de Empresas.
+                        Entra con la cuenta de Google o Apple que tiene el rol de administrador.
                     </p>
                 </div>
 
