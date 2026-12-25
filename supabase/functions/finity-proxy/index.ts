@@ -1248,6 +1248,12 @@ Deno.serve(async (req) => {
       } catch (e) { errorPendientes = String((e as Error)?.message ?? e) }
       return json(200, {
         ok: true, conexion, baseIgnorada: FINITY_BASE_IGNORADA, pausa,
+        // 25 dic: Finity avisó que llegaban pedidos con un client_id que
+        // eliminó el 30 ago (lo citó por su final, "…dc9eb2abf553"). Sin ver
+        // el secret, el equipo no podía saber si era el nuestro. Solo el
+        // final del client_id (es un identificador, no el secret), y solo en
+        // esta acción interna, nunca en `ping`, que es pública.
+        credencial: FINITY_ID ? FINITY_ID.slice(-6) : null,
         intentos, pendientes, totalPendientes, truncado, errorPendientes,
       })
     }

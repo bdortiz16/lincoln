@@ -24,6 +24,8 @@ type Diag = {
   ok?: boolean; error?: string; message?: string;
   conexion?: { ok: boolean; base: string; error?: string; rechazo?: { base: string; status: number; cuerpo: string; at: string } | null };
   baseIgnorada?: string | null;
+  // Final del client_id que usa el servidor, para compararlo con el que cite Finity.
+  credencial?: string | null;
   pausa?: { hasta: string; http: number | null; seguidos: number } | null;
   intentos?: Intento[]; pendientes?: Pendiente[]; totalPendientes?: number; truncado?: boolean; errorPendientes?: string | null;
 };
@@ -128,6 +130,11 @@ export const AdminFinityInscripciones: React.FC = () => {
                         {!d.conexion?.rechazo && d.conexion?.error && <p style={{ margin: '4px 0 0', color: TXT2 }}>{d.conexion.error}</p>}
                         <p style={{ margin: '4px 0 0', color: TXT2 }}>Si dice credenciales inválidas, revisa FINITY_CLIENT_ID y FINITY_CLIENT_SECRET en Supabase → Edge Functions → Secrets.</p>
                       </>}
+                  {d.credencial && (
+                    <p style={{ margin: '4px 0 0', color: TXT2 }}>
+                      Credencial en uso (client_id): <span style={{ color: TXT, fontFamily: 'ui-monospace, monospace' }}>…{d.credencial}</span>
+                    </p>
+                  )}
                   {d.baseIgnorada && (
                     <p style={{ margin: '6px 0 0', color: AMBAR }}>
                       La variable FINITY_BASE_URL apunta a {d.baseIgnorada}, que ya no es el dominio de Finity: se ignora y se usa api.finity.com.co. Bórrala en Supabase → Edge Functions → Secrets.
