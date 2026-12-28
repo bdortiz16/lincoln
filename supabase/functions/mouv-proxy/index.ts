@@ -534,8 +534,38 @@ const esLlaveComercio = (valor: unknown, tipo?: unknown) => /MERCHANT|COMERCIO/i
 // cual, +57…, sin +57, 10 dígitos) para celulares. Devuelve el titular
 // (nombre/documento), su banco, el keyType autoritativo y la LLAVE que sí
 // funcionó (matchedKey) para usarla también en el envío.
+// El TIPO del documento del titular, si el directorio lo trae, en nuestros
+// códigos (los del formulario de beneficiarios). 28 dic, caso Omar
+// Castellano: el directorio dio su nombre y el número 4717783, se tomó solo
+// el número y el beneficiario quedó como CÉDULA 4717783 (el tipo de arranque
+// del formulario). La Registraduría da esa cédula a otro señor y el
+// beneficiario quedó bloqueado por "nombre incorrecto", cuando lo único mal
+// era el tipo: el suyo es un documento de extranjero con ese número.
+// No se sabe con qué nombre de campo ni con qué valores lo manda Mouv, así
+// que se aceptan los comunes; lo que no se reconoce no se adivina (null).
+function tipoDocDirectorio(rec: any, rd: any): string | null {
+  const crudo = [rec?.idType, rec?.idTypeCode, rec?.documentType, rec?.docType, rec?.identificationType, rec?.typeId,
+    rec?.id_type, rec?.document_type, rd?.idType, rd?.documentType]
+    .map(v => (v == null ? '' : String(v).trim())).find(Boolean)
+  if (!crudo) return null
+  const s = crudo.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[\s_.-]+/g, ' ').trim()
+  // Enteros (con $): "CEDULA DE CIUDADANIA" también empieza por "CE".
+  // Los números son los códigos de la DIAN (13 CC, 22 CE, 31 NIT, 41
+  // pasaporte, 48 PPT), los mismos de facturación.
+  if (/^(CC|13|CEDULA( DE)? CIUDADANIA|NATIONAL ID|CITIZEN ID)$/.test(s)) return 'CC'
+  if (/^(PPT|48|PERMISO( POR)? PROTECCION TEMPORAL|TEMPORARY PROTECTION( PERMIT)?)$/.test(s)) return 'PPT'
+  if (/^(CE|22|CEDULA( DE)? EXTRANJERIA|FOREIGN(ER)? ID( CARD)?)$/.test(s)) return 'CE'
+  if (/^(NIT|31|TAX ID)$/.test(s)) return 'NIT'
+  if (/^(PA|PAS|PP|41|PASAPORTE|PASSPORT)$/.test(s)) return 'PAS'
+  console.warn(`[mouv] resolve-key: tipo de documento no reconocido: ${crudo.slice(0, 40)}`)
+  return null
+}
+// Para saber de una vez cómo viene el directorio: los NOMBRES de los campos
+// del titular (nunca sus valores), una vez por instancia.
+let camposDirectorioVistos = false
+
 async function mouvResolveBrebKey(rawKey: string, keyType?: string): Promise<{
-  found: boolean; matchedKey: string; fullName?: string; idValue?: string; keyType?: string; bank?: string; raw?: any; caido?: boolean;
+  found: boolean; matchedKey: string; fullName?: string; idValue?: string; idType?: string | null; keyType?: string; bank?: string; raw?: any; caido?: boolean;
 }> {
   const key = String(rawKey ?? '').trim()
   const kt = String(keyType ?? '').trim().toLowerCase()
@@ -564,9 +594,14 @@ async function mouvResolveBrebKey(rawKey: string, keyType?: string): Promise<{
       const rec = rd.recipient ?? rd.holder ?? {}
       const fullName = pick(rec.fullName, rec.name, rec.holderName, rd.fullName, rd.name)
       if (rd.found === true || (rd.found !== false && fullName)) {
+        if (!camposDirectorioVistos) {
+          camposDirectorioVistos = true
+          console.log(`[mouv] resolve-key campos del titular: ${Object.keys(rec ?? {}).join(',')} · arriba: ${Object.keys(rd ?? {}).join(',')}`)
+        }
         return {
           found: true, matchedKey: kv, fullName,
           idValue: pick(rec.idValue, rec.documentNumber, rec.docNumber, rec.id, rd.idValue),
+          idType: tipoDocDirectorio(rec, rd),
           keyType: pick(rd.keyType, rec.keyType),
           bank: pick(rec.bank, rec.bankName, rec.entity, rec.financialEntity, rec.institution, rec.bankCode, rd.bank, rd.entity, rd.financialEntity),
           raw: rd,
@@ -2999,7 +3034,7 @@ Deno.serve(async (req: Request) => {
     // que no responde y se envía por ACH o se intenta en unos minutos.
     if (!rr.found && rr.caido) return json(200, { ok: false, error: 'directorio_caido', message: 'El directorio Bre-B no responde en este momento. Intenta de nuevo en unos minutos o envía por ACH.' })
     if (!rr.found) return json(200, { ok: true, found: false, message: 'La llave Bre-B no existe o no está activa.' })
-    return json(200, { ok: true, found: true, matchedKey: rr.matchedKey, fullName: rr.fullName ?? null, idValue: rr.idValue ?? null, keyType: rr.keyType ?? null, bank: rr.bank ?? null })
+    return json(200, { ok: true, found: true, matchedKey: rr.matchedKey, fullName: rr.fullName ?? null, idValue: rr.idValue ?? null, idType: rr.idType ?? null, keyType: rr.keyType ?? null, bank: rr.bank ?? null })
   }
 
   // ── El tope por envío del propio cliente, para mostrarlo en su pantalla.
@@ -5579,7 +5614,9 @@ Deno.serve(async (req: Request) => {
               return json(403, {
                 error: 'beneficiario_no_operable',
                 message: f?.nombreCoincide === false
-                  ? `El nombre inscrito no corresponde a ese documento. Según la Registraduría la cédula pertenece a ${f?.nombreReal ?? 'otra persona'}. Corrige el beneficiario e inténtalo de nuevo.`
+                  // Si se inscribió como cédula, la causa común es un extranjero
+                  // con su PPT o cédula de extranjería (caso Omar Castellano).
+                  ? `El nombre inscrito no corresponde a ese documento. Según la Registraduría la cédula pertenece a ${f?.nombreReal ?? 'otra persona'}. Corrige el beneficiario e inténtalo de nuevo.${String(f?.tipoDocumento ?? 'CC').toUpperCase() === 'CC' ? ' Si es extranjero, inscríbelo con su tipo de documento (PPT o cédula de extranjería).' : ''}`
                   : f?.documentoVigente === false
                     ? `El documento de este beneficiario no está vigente${f?.estadoDocumento ? `: ${f.estadoDocumento}` : ''}. No se le puede transferir.`
                     : cat === 'alto'

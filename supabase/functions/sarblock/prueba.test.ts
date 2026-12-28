@@ -189,6 +189,10 @@ Deno.test('saldo y clave de idempotencia', () => {
   assertEquals(saldoScreening({ screening: { totalRemaining: 12 } }), 12);
   assertEquals(saldoScreening({ credits: { totalRemaining: 3 }, screening: {} }), 3);
   assertEquals(claveIdempotencia('u1', '123', new Date('2026-10-27T10:00:00Z')), 'benef-u1-123-2026-10-27');
+  // La de cédula no cambia (las ya hechas hoy no se repiten); un PPT con el
+  // mismo número es otra persona y otra consulta (caso Omar Castellano).
+  assertEquals(claveIdempotencia('u1', '123', new Date('2026-10-27T10:00:00Z'), 'cc'), 'benef-u1-123-2026-10-27');
+  assertEquals(claveIdempotencia('u1', '4717783', new Date('2026-12-28T10:00:00Z'), 'PPT'), 'benef-u1-PPT-4717783-2026-12-28');
 });
 
 // ── Cliente HTTP con fetch simulado ──────────────────────────────────────

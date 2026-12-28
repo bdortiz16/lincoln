@@ -169,6 +169,12 @@ export function saldoScreening(uso: any): number {
 
 // Una consulta por beneficiario y por día: el mismo cliente inscribiendo el
 // mismo documento dos veces el mismo día recibe el check que ya existe.
-export function claveIdempotencia(userId: string, documento: string, dia = new Date()): string {
-  return `benef-${userId}-${documento}-${dia.toISOString().slice(0, 10)}`;
+// El TIPO va en la clave cuando no es cédula (28 dic, caso Omar Castellano):
+// un PPT 4717783 y la cédula 4717783 son dos personas distintas. Con la clave
+// solo por número, quien corregía el tipo el mismo día recibía de vuelta la
+// consulta de la cédula, con el nombre de otro. La de cédula queda igual que
+// antes para no repetir (y pagar) las consultas ya hechas hoy.
+export function claveIdempotencia(userId: string, documento: string, dia = new Date(), tipo = 'CC'): string {
+  const t = String(tipo || 'CC').toUpperCase().trim();
+  return `benef-${userId}-${t === 'CC' ? '' : `${t}-`}${documento}-${dia.toISOString().slice(0, 10)}`;
 }

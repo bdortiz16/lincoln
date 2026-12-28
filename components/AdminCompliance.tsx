@@ -625,7 +625,11 @@ export const AdminCompliance: React.FC = () => {
                       )}
                       <p style={{ fontSize: 12, color: C.text, margin: '8px 0 0', lineHeight: 1.55 }}>
                         {c.nombreCoincide === false
-                          ? `El nombre inscrito no corresponde al documento. Según la Registraduría la cédula pertenece a ${c.nombreReal ?? 'otra persona'}.`
+                          // 28 dic, caso Omar Castellano: un extranjero con su
+                          // PPT inscrito como cédula sale a nombre del colombiano
+                          // que tiene esa cédula. Antes de bloquear o reportar,
+                          // se confirma el tipo de documento con el cliente.
+                          ? `El nombre inscrito no corresponde al documento. Según la Registraduría la cédula pertenece a ${c.nombreReal ?? 'otra persona'}.${String(c.tipoDocumento ?? 'CC').toUpperCase() === 'CC' ? ' Si el beneficiario es extranjero, puede que su PPT o cédula de extranjería se inscribiera como cédula: confírmalo con el cliente antes de decidir.' : ''}`
                           : c.documentoVigente === false
                             ? `El documento no está vigente${c.estadoDocumento ? `: ${c.estadoDocumento}` : ''}.`
                             : c.alerta === 'consulta_fallida' || c.alerta === 'en_curso'

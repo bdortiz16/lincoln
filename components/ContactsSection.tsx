@@ -363,12 +363,26 @@ function codigoBancoCo(banco: string | null | undefined): string {
     return k ? BANK_CODES_CO[k] ?? '' : '';
 }
 
+// PPT (28 dic): el permiso de los venezolanos en Colombia. Sin él, quien lo
+// tenía quedaba inscrito como cédula y la Registraduría devolvía la cédula
+// colombiana con ese mismo número, de otra persona (caso Omar Castellano).
+// El servidor ya lo aceptaba en todo (antecedentes, ACH, facturación).
 const DOC_TYPES = [
     { v: 'CC', l: 'Cédula de ciudadanía' },
     { v: 'CE', l: 'Cédula de extranjería' },
+    { v: 'PPT', l: 'Permiso por protección temporal (PPT)' },
     { v: 'NIT', l: 'NIT (empresa)' },
     { v: 'PAS', l: 'Pasaporte' },
 ];
+
+// "Nombre incorrecto" con un documento inscrito como cédula: si el
+// beneficiario es extranjero, lo más común es que su PPT o su cédula de
+// extranjería quedó como cédula, y la Registraduría devuelve la cédula
+// colombiana con ese número, de otra persona (caso Omar Castellano, 28 dic).
+const pistaTipoDoc = (tipo: unknown): string =>
+    String(tipo ?? 'CC').toUpperCase() === 'CC'
+        ? ' Si es extranjero, puede ser su PPT o su cédula de extranjería inscrita como cédula: bórralo e inscríbelo otra vez con el tipo correcto.'
+        : '';
 
 const CONTACT_COUNTRIES = [
     { code: 'CO', name: 'Colombia' },
@@ -725,7 +739,7 @@ export const ContactsSection: React.FC<{
             // La identidad va ANTES que los antecedentes: si el nombre no es el
             // del documento, saber que otra persona está limpia no sirve de nada.
             tono = ROJO; estado = k.operable === false ? 'BLOQUEADO' : 'REVISAR'; motivo = 'Nombre incorrecto';
-            ayuda = `El nombre inscrito no corresponde al documento. Según la Registraduría es ${k.nombreReal ?? 'otra persona'}.`;
+            ayuda = `El nombre inscrito no corresponde al documento. Según la Registraduría es ${k.nombreReal ?? 'otra persona'}.${pistaTipoDoc(c.docType ?? k.tipoDocumento)}`;
         } else if (k.documentoVigente === false) {
             tono = ROJO; estado = k.operable === false ? 'BLOQUEADO' : 'REVISAR'; motivo = 'Documento no vigente';
             ayuda = `El documento no está vigente${k.estadoDocumento ? `: ${k.estadoDocumento}` : ''}.`;
@@ -936,7 +950,8 @@ export const ContactsSection: React.FC<{
     // Consulta AUTOMÁTICA de la llave Bre-B en el directorio de Mouv: al escribir
     // la llave se resuelve el TITULAR (nombre + documento) y su BANCO, y se
     // autollenan los campos. Evita errores de digitación del beneficiario.
-    const [brebLookup, setBrebLookup] = useState<{ loading: boolean; found?: boolean; bank?: string | null; msg?: string } | null>(null);
+    // sinTipo: el directorio dio el número pero no el tipo de documento.
+    const [brebLookup, setBrebLookup] = useState<{ loading: boolean; found?: boolean; bank?: string | null; msg?: string; sinTipo?: boolean } | null>(null);
     useEffect(() => { setBrebLookup(null); }, [formOpen]);
     const resolveBrebKey = async () => {
         const key = form.brebKey.trim();
@@ -978,7 +993,11 @@ export const ContactsSection: React.FC<{
                     // inscrita con CC y la consulta de antecedentes, hecha como
                     // cédula, la marcaba de riesgo alto.
                     const esEmpresa = esNitEmpresa(docCrudo);
-                    const tipo = esEmpresa ? 'NIT' : fm.docType;
+                    // El tipo que dé el directorio manda sobre el de arranque
+                    // (Cédula): un PPT inscrito como cédula se consultaba en
+                    // la Registraduría y salía a nombre de otra persona.
+                    const tipoDir = DOC_TYPES.some(d => d.v === r.idType) ? String(r.idType) : null;
+                    const tipo = esEmpresa ? 'NIT' : (tipoDir ?? fm.docType);
                     const doc = tipo === 'NIT' ? completarNit(docCrudo) : docCrudo;
                     const escritoNombre = fm.name.trim();
                     const escritoDoc = fm.docNumber.trim();
@@ -1001,6 +1020,7 @@ export const ContactsSection: React.FC<{
                     || (!!realD && !!form.docNumber.trim() && nitSinDv(form.docNumber.trim()) !== nitSinDv(realD));
                 setBrebLookup({
                     loading: false, found: true, bank: r.bank ?? null,
+                    sinTipo: !!realD && !esNitEmpresa(realD) && !DOC_TYPES.some(d => d.v === r.idType),
                     msg: chocaAviso
                         ? `Esta llave es de ${realN || 'otra persona'}${realD ? ` (${realD})` : ''}, no de lo que escribiste. Borra el nombre y el documento para que se llenen solos, o revisa la llave.`
                         : (r.fuente === 'respaldo' || r.fuente === 'finity')
@@ -2312,6 +2332,15 @@ export const ContactsSection: React.FC<{
                                         placeholder={form.docType === 'NIT' ? '10 dígitos, con el de verificación' : undefined} />
                                 </div>
                             </div>
+                            {/* El banco da el número del documento, no siempre el
+                                tipo. Un extranjero inscrito como cédula se busca en
+                                la Registraduría como colombiano y puede salir a
+                                nombre de otra persona (caso Omar Castellano). */}
+                            {brebLookup?.found && brebLookup.sinTipo && form.docType === 'CC' && (
+                                <p style={{ fontSize: 11, color: '#FBBF24', lineHeight: 1.5, marginTop: -4 }}>
+                                    El banco no indica el tipo de documento. Si el titular es extranjero, elige cédula de extranjería o PPT.
+                                </p>
+                            )}
                             <div className="grid grid-cols-2 gap-3">
                                 <div>
                                     <label style={LBL}>Ciudad (opcional)</label>
@@ -3078,7 +3107,7 @@ export const ContactsSection: React.FC<{
                                     : est === 'sin_autorizacion' ? 'El titular del documento no autoriza la consulta de su información, un derecho que le ampara la ley de protección de datos. Esto no impide transferirle.'
                                     : est !== 'finalizado' ? 'La consulta no pudo completarse. Se vuelve a intentar; mientras tanto no impide transferirle.'
                                     : k.aprobadoManual === true ? 'Revisado y aprobado por el equipo de cumplimiento de Lincoin. Se puede transferir a esta persona.'
-                                    : k.nombreCoincide === false ? `El nombre inscrito no corresponde a ese documento. Según la Registraduría la cédula pertenece a ${k.nombreReal ?? 'otra persona'}. No se le puede transferir hasta corregirlo.`
+                                    : k.nombreCoincide === false ? `El nombre inscrito no corresponde a ese documento. Según la Registraduría la cédula pertenece a ${k.nombreReal ?? 'otra persona'}. No se le puede transferir hasta corregirlo.${pistaTipoDoc(detail.docType ?? k.tipoDocumento)}`
                                     : k.documentoVigente === false ? `El documento no está vigente${k.estadoDocumento ? `: ${k.estadoDocumento}` : ''}. No se le puede transferir.`
                                     : cat === 'alto' ? 'La consulta encontró hallazgos de riesgo alto. No se puede transferir a esta persona.'
                                     : cat === 'medio' && k.retiene === false ? 'La consulta encontró hallazgos de riesgo medio que no impiden transferirle. Quedan a la vista de cumplimiento.'

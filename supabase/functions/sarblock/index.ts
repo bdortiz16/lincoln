@@ -403,11 +403,20 @@ async function lanzar(uid: string, d: { documento: string; tipoDocumento: string
     await auditar('sarblock.ficha_con_dv_archivada', { userId: uid, documento: conDv, nit: doc })
   }
   if (deTusdatos && !forzada) await auditar('sarblock.reverifica_tusdatos', { userId: uid, documento: doc, categoriaAnterior: previa?.categoria ?? null, estadoAnterior: previa?.estado ?? null })
+  // El mismo número con OTRO tipo de documento es otra persona (28 dic, caso
+  // Omar Castellano: quedó inscrito como cédula 4717783, que la Registraduría
+  // da a otro señor, y su documento era de extranjero con ese número). La
+  // ficha va por número, así que al corregir el tipo se reutilizaba la de la
+  // cédula y el bloqueo con el nombre ajeno seguía. Se consulta el documento
+  // nuevo (del padrón si otra cuenta ya lo consultó). Una ficha sin tipo
+  // guardado (de las primeras) no cuenta como otro tipo.
+  const otroTipo = !forzada && !!previa?.tipoDocumento && previa?.estado !== 'archivado' && tipoPadron(previa.tipoDocumento) !== tipoPadron(d.tipoDocumento)
+  if (otroTipo) await auditar('sarblock.reconsulta_por_tipo', { userId: uid, documento: doc, antes: tipoPadron(previa.tipoDocumento), ahora: tipoPadron(d.tipoDocumento), nombreCoincideAntes: previa?.nombreCoincide ?? null })
   // 'expirado' en una ficha de Sarblock: la dejó así TusDatos, que le
   // preguntaba por el check de Sarblock y lo daba por vencido (7 dic). No es
   // un resultado: se relanza como un error. Antes se tomaba por «vigente»,
   // nada la volvía a lanzar y el envío esperaba para siempre.
-  if (!forzada && !deTusdatos && previa && previa.estado !== 'error' && previa.estado !== 'expirado' && previa.estado !== 'archivado' && previa.estado !== 'documento_invalido') {
+  if (!forzada && !deTusdatos && !otroTipo && previa && previa.estado !== 'error' && previa.estado !== 'expirado' && previa.estado !== 'archivado' && previa.estado !== 'documento_invalido') {
     // 7 dic: un NIT con la ficha de Sarblock ya hecha (9 dígitos) y otra de
     // la época de TusDatos con el DV pegado, más reciente. El envío tomaba la
     // más reciente (la de TusDatos), pedía reverificar, aquí se reutilizaba la
@@ -457,7 +466,8 @@ async function lanzar(uid: string, d: { documento: string; tipoDocumento: string
   try {
     // La clave es por día: forzada, con la del día Sarblock devolvería el
     // mismo check de esta mañana. Se le agrega el momento.
-    const idem = forzada ? `${claveIdempotencia(uid, doc)}-f${Date.now().toString(36)}` : claveIdempotencia(uid, doc)
+    const clave = claveIdempotencia(uid, doc, new Date(), d.tipoDocumento)
+    const idem = forzada ? `${clave}-f${Date.now().toString(36)}` : clave
     const r = await cliente().crearCheck({ purpose: 'beneficiary', subject: sujeto, idempotencia: idem, callbackUrl: callbackUrl(), minJudicialScore: MIN_JUDICIAL_SCORE })
     await guardarFicha(uid, doc, conDecision({ ...fichaLanzada({ documento: doc, tipoDocumento: d.tipoDocumento, nombre: d.nombre, checkId: r.id }) }, previa))
     await archivarLaConDv()
@@ -505,7 +515,7 @@ async function reintentarFuente(uid: string, doc: string, f: any, maxRelanzar: n
     if (sujeto) {
       try {
         // Con la clave del día Sarblock devolvería el mismo check.
-        const r = await cliente().crearCheck({ purpose: 'beneficiary', subject: sujeto, idempotencia: `${claveIdempotencia(uid, doc)}-r${Date.now().toString(36)}`, callbackUrl: callbackUrl(), minJudicialScore: MIN_JUDICIAL_SCORE })
+        const r = await cliente().crearCheck({ purpose: 'beneficiary', subject: sujeto, idempotencia: `${claveIdempotencia(uid, doc, new Date(), f.tipoDocumento)}-r${Date.now().toString(36)}`, callbackUrl: callbackUrl(), minJudicialScore: MIN_JUDICIAL_SCORE })
         await guardarFicha(uid, doc, conDecision({ ...fichaLanzada({ documento: doc, tipoDocumento: f.tipoDocumento, nombre: f.nombreInscrito, checkId: r.id }), relanzamientosFuente: relanzadas + 1 }, f))
         await auditar('sarblock.relanzado_por_fuente', { userId: uid, documento: doc, checkAnterior: f.jobid, checkId: r.id, relanzamiento: relanzadas + 1, por })
         return 'relanzada'
