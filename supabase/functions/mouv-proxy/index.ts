@@ -1473,6 +1473,17 @@ async function achCuenta1Activa(): Promise<boolean> {
     return (data as any)?.settings?.achCuenta1 !== false
   } catch { return true }
 }
+// Cuenta 2 (ACH y Bre-B · Cuenta 2, Finity). Encendida salvo que
+// app_config.settings.cuenta2Activa = false. Se apaga sin redesplegar cuando
+// su proveedor no está operando (29 dic: 403 "Account is not allowed to use
+// this API"). Si la lectura falla se deja pasar, como la Cuenta 1: el envío
+// igual pasa por todos los controles y el proveedor responde.
+async function cuenta2Activa(): Promise<boolean> {
+  try {
+    const { data } = await db.from('app_config').select('settings').eq('id', 1).maybeSingle()
+    return (data as any)?.settings?.cuenta2Activa !== false
+  } catch { return true }
+}
 async function cuentaCoinsendaActiva(cuenta: CuentaCoinsenda, tipo: 'breb' | 'ach'): Promise<boolean> {
   try {
     const { data } = await db.from('app_config').select('settings').eq('id', 1).maybeSingle()
@@ -5131,6 +5142,9 @@ Deno.serve(async (req: Request) => {
     }
     if (achMouv && !(await achCuenta1Activa())) {
       return json(403, { error: 'ach_cuenta1_inactiva', message: 'ACH · Cuenta 1 no está disponible en este momento. Envíalo por ACH · Cuenta 2.' })
+    }
+    if ((action === 'payout_ach' || brebFinity) && !(await cuenta2Activa())) {
+      return json(403, { error: 'cuenta2_inactiva', message: `${rail === 'BREB' ? 'Bre-B' : 'ACH'} · ${nombreCuenta(2)} no está disponible en este momento. Envíalo por otra cuenta.` })
     }
 
     // ── Seguridad de la cuenta: bloqueo y 2FA ────────────────────────────────

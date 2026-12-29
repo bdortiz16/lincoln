@@ -231,6 +231,12 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
   // achCuenta1 = false (el servidor revisa lo mismo en cada envío). Solo
   // empresas: los operadores tienen una lista cerrada y siguen por la 2.
   const achC1 = (config as any)?.achCuenta1 !== false && !metodos && !saldoUnificado;
+  // Cuenta 2 (ACH y Bre-B · Cuenta 2): encendida salvo que la config diga
+  // cuenta2Activa = false. Se apagó el 29 dic porque su proveedor cortó el
+  // acceso a la API (403 "Account is not allowed to use this API"): ofrecerla
+  // era mandar al cliente a un envío que no iba a salir. El servidor revisa lo
+  // mismo en cada envío.
+  const c2Activa = (config as any)?.cuenta2Activa !== false;
   // ACH · Cuentas 1, 3 y 4 no esperan la validación de la cuenta destino que
   // hace ACH · Cuenta 2 (a veces tarda horas): el servidor solo la exige ahí.
   // A un beneficiario EN VALIDACIÓN ya se le puede pagar por ellas, con el
@@ -1211,7 +1217,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                               // Cuenta 4 (COP_C4), cuando el admin las activa.
                               ...(c3.breb && conCs ? [{ key: 'breb3' as const, n: 3, rail: 'COP_C3', railLabel: nombreCuenta(3), fee: tarifa('BREB3', 2500) }] : []),
                               ...(c4.breb && conCs ? [{ key: 'breb4' as const, n: 4, rail: 'COP_C4', railLabel: nombreCuenta(4), fee: tarifa('BREB4', 2500) }] : []),
-                          ] as CuentaRiel[]).filter(c => permitido(c.key));
+                          ] as CuentaRiel[]).filter(c => permitido(c.key) && (c.key !== 'breb2' || c2Activa));
                           // ACH · Cuenta 1 (con el saldo Bre-B) y ACH · Cuentas 3 y 4,
                           // cuando el admin las activa. La 2 es el método "ach" de abajo.
                           type CuentaAch = { key: 'ach1' | 'ach3' | 'ach4'; n: 1 | 3 | 4; rail: string; railLabel: string; fee: number };
@@ -1228,7 +1234,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                               { key: 'pay', title: 'A otro usuario de Lincoin', pill: 'SIN COMISIÓN', time: 'Por ID o correo · instantáneo, 24/7', rail: 'COP', railLabel: 'Saldo Lincoin', fee: 0 },
                               // "Retiro en punto físico" se quitó de la lista (1 nov):
                               // no se ofrece a los clientes.
-                          ] as const).filter(m => permitido(m.key));
+                          ] as const).filter(m => permitido(m.key) && (m.key !== 'ach' || c2Activa));
                           // Con un solo saldo (Operadores) todos los métodos salen
                           // del mismo; y "Saldo Saldo Lincoin" no se repite.
                           const lblSaldo = (railLabel: string) => saldoUnificado ? 'Saldo disponible' : railLabel.startsWith('Saldo') ? railLabel : `Saldo ${railLabel}`;
