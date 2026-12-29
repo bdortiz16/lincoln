@@ -497,10 +497,15 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
           if (sendContact && sendMode && sendForm.beneficiaryName) {
               // En validación y saliendo por la Cuenta 2: en vez de frenar, se
               // pasa a elegir la cuenta, con la 1, la 3 o la 4 ya marcada.
-              if (sinValidarAch(sendContact) && achCuenta === 2 && cuentasAchSinValidacion.length && !metodoFijoRef.current) {
+              // Igual con la Cuenta 2 apagada (cuenta2Activa = false), aunque el
+              // beneficiario esté aprobado: por la 2 el servidor lo rechazaría.
+              const c2Apagada = !c2Activa && esContactoAch(sendContact);
+              if ((sinValidarAch(sendContact) || c2Apagada) && achCuenta === 2 && cuentasAchSinValidacion.length && !metodoFijoRef.current) {
                   const conSaldo = cuentasAchSinValidacion.find(n => getBalance(railAch(n)) >= rawAmount) ?? cuentasAchSinValidacion[0];
                   setSendMethodSel(conSaldo === 1 ? 'ach1' : conSaldo === 3 ? 'ach3' : 'ach4');
-                  showToast(contactStatus(sendContact) === 'rechazada'
+                  showToast(c2Apagada
+                      ? `ACH · ${nombreCuenta(2)} no está disponible en este momento. Envíale por ${txtAchSinValidacion}.`
+                      : contactStatus(sendContact) === 'rechazada'
                       ? `La validación de ACH · Cuenta 2 rechazó esta cuenta. Envíale por ${txtAchSinValidacion}.`
                       : `Este beneficiario sigue en validación para ACH · Cuenta 2. Envíale por ${txtAchSinValidacion}.`, 6000);
                   setSendStep(2); return;
@@ -1234,7 +1239,9 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                               { key: 'pay', title: 'A otro usuario de Lincoin', pill: 'SIN COMISIÓN', time: 'Por ID o correo · instantáneo, 24/7', rail: 'COP', railLabel: 'Saldo Lincoin', fee: 0 },
                               // "Retiro en punto físico" se quitó de la lista (1 nov):
                               // no se ofrece a los clientes.
-                          ] as const).filter(m => permitido(m.key) && (m.key !== 'ach' || c2Activa));
+                          // Con la Cuenta 2 apagada, el grupo ACH sigue si hay Cuenta 1, 3
+                          // o 4: esconderlo entero dejó a las empresas sin ACH (29 dic).
+                          ] as const).filter(m => permitido(m.key) && (m.key !== 'ach' || c2Activa || ACH_EXTRA.length > 0));
                           // Con un solo saldo (Operadores) todos los métodos salen
                           // del mismo; y "Saldo Saldo Lincoin" no se repite.
                           const lblSaldo = (railLabel: string) => saldoUnificado ? 'Saldo disponible' : railLabel.startsWith('Saldo') ? railLabel : `Saldo ${railLabel}`;
@@ -1243,7 +1250,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                           // ACH · Cuenta 2 todavía no le llega; por la 1, la 3 o la 4 sí.
                           const contactoEnValidacion = sinValidarAch(sendContact);
                           const selOk = !!selMeta && getBalance(selMeta.rail) >= amtStep2 + selMeta.fee
-                              && !(sendMethodSel === 'ach' && contactoEnValidacion);
+                              && !(sendMethodSel === 'ach' && (contactoEnValidacion || !c2Activa));
                           const brebSel = sendMethodSel === 'breb' || sendMethodSel === 'breb2' || sendMethodSel === 'breb3' || sendMethodSel === 'breb4' || sendMethodSel === 'brebX';
                           const brebAlcanza = BREB_CUENTAS.some(c => getBalance(c.rail) >= amtStep2 + c.fee);
                           // Una sola cuenta Bre-B habilitada: se elige al tocar Bre-B,
@@ -1253,7 +1260,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                           // salen apagados sin decir por qué, y el cliente creía que la
                           // app "no dejaba enviar" (30 oct, $35 M en Saldo Lincoin y
                           // $66.958 en ACH). Se le dice qué hacer.
-                          const achM = METHODS.find(m => m.key === 'ach');
+                          const achM = c2Activa ? METHODS.find(m => m.key === 'ach') : undefined;
                           // La primera que alcanza, en orden: la 1 antes que la 3 y la 4.
                           const achExtraAlcanza = ACH_EXTRA.find(c => getBalance(c.rail) >= amtStep2 + c.fee) ?? null;
                           const achAlcanza = (!!achM && getBalance(achM.rail) >= amtStep2 + achM.fee) || !!achExtraAlcanza;
@@ -1339,14 +1346,14 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                                       const bal = getBalance(m.rail);
                                       const need = amtStep2 + m.fee;
                                       // ACH se puede tocar si ALGUNA de sus cuentas alcanza.
-                                      const enough = bal >= need || (m.key === 'ach' && !!achExtraAlcanza);
+                                      const enough = ((m.key !== 'ach' || c2Activa) && bal >= need) || (m.key === 'ach' && !!achExtraAlcanza);
                                       const sel = m.key === 'ach' ? achSel : sendMethodSel === m.key;
                                       return (
                                           <React.Fragment key={m.key}>
                                           {/* Al tocar ACH se marca la Cuenta 1 si alcanza; si
                                               no, la 2; si tampoco (o el beneficiario sigue en
                                               validación de la 2), la 3 o la 4. */}
-                                          <button type="button" onClick={() => { if (m.key === 'ach' && achSel) return; if (m.key === 'ach' && contactoEnValidacion) { if (achExtraAlcanza) setSendMethodSel(achExtraAlcanza.key); return; } if (m.key === 'ach' && achExtraAlcanza?.n === 1) { setSendMethodSel('ach1'); return; } if (bal >= need) setSendMethodSel(m.key as any); else if (m.key === 'ach' && achExtraAlcanza) setSendMethodSel(achExtraAlcanza.key); }}
+                                          <button type="button" onClick={() => { if (m.key === 'ach' && achSel) return; if (m.key === 'ach' && (contactoEnValidacion || !c2Activa)) { if (achExtraAlcanza) setSendMethodSel(achExtraAlcanza.key); return; } if (m.key === 'ach' && achExtraAlcanza?.n === 1) { setSendMethodSel('ach1'); return; } if (bal >= need) setSendMethodSel(m.key as any); else if (m.key === 'ach' && achExtraAlcanza) setSendMethodSel(achExtraAlcanza.key); }}
                                               className="w-full flex items-center gap-3 text-left transition-colors"
                                               style={{ padding: '13px 15px', borderRadius: 12, opacity: enough ? 1 : 0.55, cursor: enough ? 'pointer' : 'not-allowed',
                                                   border: sel ? '1px solid rgba(74,222,128,0.35)' : '1px solid rgba(255,255,255,0.1)', background: sel ? 'rgba(74,222,128,0.06)' : 'rgba(255,255,255,0.025)' }}>
@@ -1362,7 +1369,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                                                       {m.key === 'ach' && proximas
                                                           // Cada cuenta ACH paga con un saldo distinto: el de cada una
                                                           // se ve abajo, en la lista de cuentas.
-                                                          ? (achSel ? 'Elige de qué cuenta sale' : <>{unirCuentas([2, ...ACH_EXTRA.map(c => c.n)].sort((a, b) => a - b))}{textoProx(achProx)}</>)
+                                                          ? (achSel ? 'Elige de qué cuenta sale' : <>{unirCuentas([...(c2Activa ? [2] : []), ...ACH_EXTRA.map(c => c.n)].sort((a, b) => a - b))}{textoProx(achProx)}</>)
                                                           : <>{lblSaldo(m.railLabel)}: ${Math.round(bal).toLocaleString('es-CO')}</>}
                                                       {!enough && amtStep2 > 0 ? ` · te faltan $${Math.ceil(need - bal).toLocaleString('es-CO')}` : ''}
                                                   </span>
@@ -1376,6 +1383,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                                               <div className="space-y-2" style={{ marginLeft: 14, paddingLeft: 12, borderLeft: '1px solid rgba(74,222,128,0.25)' }}>
                                                   <p style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: '1.4px', color: '#878E88', paddingTop: 2 }}>¿DESDE QUÉ CUENTA ACH?</p>
                                                   {[1, 2, 3, 4].map(nA => {
+                                                      if (nA === 2 && !c2Activa) return null;
                                                       const ex = ACH_EXTRA.find(x => x.n === nA);
                                                       const c = nA === 2 ? { key: 'ach' as const, n: 2, fee: m.fee, rail: m.rail, railLabel: nombreCuenta(2), extra: null as string | null }
                                                           : ex ? { ...ex, extra: (nA >= 3 ? 'Llega en 6 a 24 horas' : null) as string | null } : null;
