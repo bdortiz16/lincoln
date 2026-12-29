@@ -1625,6 +1625,11 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                                                       {st === 'aprobada'
                                                           ? <span style={{ border: '1px solid rgba(74,222,128,0.3)', color: '#4ADE80', fontSize: 9, fontWeight: 700, letterSpacing: '0.5px', padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>VERIFICADA</span>
                                                           // En validación va en naranja: es un "todavía no", no un error.
+                                                          // En validación pero sale por la cuenta elegida (1, 3 o 4, que no
+                                                          // usan esa validación): ACTIVA. El amarillo hacía creer que no
+                                                          // se podía transferir (29 dic, Cuenta 2 sin servicio).
+                                                          : st === 'en_proceso' && sinValidarOk
+                                                              ? <span style={{ border: '1px solid rgba(74,222,128,0.3)', color: '#4ADE80', fontSize: 9, fontWeight: 700, letterSpacing: '0.5px', padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>ACTIVA</span>
                                                           : <span style={{ border: `1px solid ${st === 'rechazada' ? 'rgba(255,255,255,0.14)' : 'rgba(251,191,36,0.32)'}`, color: st === 'rechazada' ? '#878E88' : '#FBBF24', fontSize: 9, fontWeight: 700, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>{st === 'rechazada' ? (sinValidarOk ? 'RECHAZADA EN C2' : 'RECHAZADA') : 'EN VALIDACIÓN'}</span>}
                                                       {aml && (
                                                           <span style={{ border: `1px solid ${AML_TONO[aml.tono].b}`, color: AML_TONO[aml.tono].c, fontSize: 9, fontWeight: 700, letterSpacing: '0.5px', padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>{aml.t}</span>
@@ -1633,7 +1638,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                                               </button>
                                           );
                                       })}
-                                      {railKind === 'ach' && cuentasAchSinValidacion.length > 0 && list.some((c: any) => ['en_proceso', 'rechazada'].includes(contactStatus(c))) && (
+                                      {railKind === 'ach' && c2Activa && cuentasAchSinValidacion.length > 0 && list.some((c: any) => ['en_proceso', 'rechazada'].includes(contactStatus(c))) && (
                                           <p style={{ fontSize: 11.5, color: achCuenta !== 2 ? '#878E88' : '#FBBF24', lineHeight: 1.5, padding: '2px 2px' }}>
                                               {achCuenta !== 2
                                                   ? `Los beneficiarios en validación o rechazados por la Cuenta 2 también reciben por ACH · ${nombreCuenta(achCuenta)}: esta cuenta no usa esa validación. Los antecedentes se revisan igual.`
@@ -1831,7 +1836,7 @@ export const EnviarDineroModal = forwardRef<EnviarHandle, Props>(function Enviar
                           // Las cuentas que se pueden elegir en Confirmar (la 3 y la 4
                           // solo si el admin las activó; la 1 de ACH si está encendida).
                           const nsBreb = [1, 2, ...(c3.breb ? [3] : []), ...(c4.breb ? [4] : [])] as (1 | 2 | 3 | 4)[];
-                          const nsAch = [...(achC1 ? [1] : []), 2, ...(c3.ach ? [3] : []), ...(c4.ach ? [4] : [])] as (1 | 2 | 3 | 4)[];
+                          const nsAch = [...(achC1 ? [1] : []), ...(c2Activa ? [2] : []), ...(c3.ach ? [3] : []), ...(c4.ach ? [4] : [])] as (1 | 2 | 3 | 4)[];
                           const initials = (n: string) => { const p = String(n || '').trim().split(/\s+/); return ((p[0]?.[0] ?? '') + (p[1]?.[0] ?? '')).toUpperCase() || '·'; };
                           // Todo de `destinatario`: con un beneficiario inscrito, la
                           // pantalla no puede mostrar la llave de uno y el nombre de otro.
