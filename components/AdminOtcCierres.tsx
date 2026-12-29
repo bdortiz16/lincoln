@@ -259,7 +259,7 @@ const TasaAutomatica: React.FC = () => {
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, padding: '4px 10px', borderRadius: 999, border: `1px solid ${hay ? VERDE + '44' : AMBAR + '55'}`, background: hay ? VERDE + '10' : AMBAR + '12', color: TXT }}>
                 <span style={{ width: 7, height: 7, borderRadius: 999, background: hay ? VERDE : AMBAR }} />
                 {hay
-                    ? <>Tasa automática · venta 1 USDT = <b>{nf(r.rate, 2)}</b> COP <span style={{ color: TXT2 }}>· {hora}</span></>
+                    ? <>Tasa automática · venta 1 USDT = <b>{nf(r.rate, 2)}</b> COP <span style={{ color: TXT2 }}>· {r.fuente === 'mouv' ? 'Mouv (Finity no respondió)' : 'Finity'} · {hora}</span></>
                     : <>Sin tasa automática <span style={{ color: TXT2 }}>· {hora}</span></>}
             </span>
             {!hay && (

@@ -34,6 +34,7 @@ import { abiertaSinGoogleNiApple, MSG_SOLO_GOOGLE_APPLE } from '../_shared/ingre
 import { nombreCuenta } from '../_shared/nombre-cuenta.ts'
 import { traeSecretoDeLaBase } from '../_shared/webhook-auth.ts'
 import { reclamarCandado, soltarCandado } from '../_shared/candado.ts'
+import { tasaMouv } from '../_shared/mouv-swap.ts'
 import { depositosUsdt, emparejarDeposito, esDireccionTron } from '../_shared/tron-depositos.ts'
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? ''
@@ -369,7 +370,7 @@ async function anotarPuntoTasa(bruta: number) {
 //     minutos. Más vieja que eso no: es un precio contra el que se cierra.
 // Es memoria de la instancia: alcanza para los tropiezos, no reemplaza al
 // proveedor.
-type BaseTasa = { referencia: number; bruta: number; ajusteCop: number; at: number }
+type BaseTasa = { referencia: number; bruta: number; ajusteCop: number; at: number; fuente: 'finity' | 'mouv' }
 let ultimaBase: BaseTasa | null = null
 let pidiendoBase: Promise<BaseTasa | { motivo: string; crudo?: string }> | null = null
 const BASE_FRESCA_MS = 15_000
@@ -416,15 +417,45 @@ async function pedirBase(): Promise<BaseTasa | { motivo: string; crudo?: string 
     // (19 nov). Se guarda la tasa BRUTA, que es lo que el gráfico espera (le
     // resta el ajuste al leer).
     await anotarPuntoTasa(bruta)
-    return { referencia: Number(referencia), bruta, ajusteCop, at: Date.now() }
+    return { referencia: Number(referencia), bruta, ajusteCop, at: Date.now(), fuente: 'finity' }
   } catch (e: any) {
     return { motivo: `no se pudo consultar la tasa: ${e?.message ?? 'error de red'}` }
   }
 }
 
+// ── Respaldo: la tasa de Mouv (29 dic) ────────────────────────────
+// Si Finity no da tasa se le pregunta a Mouv (_shared/mouv-swap.ts). Le resta
+// los puntos de Mouv de «Ajuste de tasa» (mouvCop) y no se anota en el
+// gráfico, que es la serie de Finity. Si ese ajuste no se puede leer no hay
+// tasa: cotizar sin él sería regalar el margen.
+async function pedirBaseMouv(): Promise<BaseTasa | { motivo: string; crudo?: string } | null> {
+  const m = await tasaMouv()
+  if (!m || !('rate' in m)) return m
+  try {
+    const { data, error } = await db.from('system_config').select('value').eq('key', 'otc_rate_ajuste').maybeSingle()
+    if (error) throw error
+    const n = Number(data?.value ? JSON.parse(String(data.value))?.mouvCop : 0)
+    const ajusteCop = Number.isFinite(n) && n > 0 && n < m.rate ? n : 0
+    return { referencia: m.rate - ajusteCop, bruta: m.rate, ajusteCop, at: Date.now(), fuente: 'mouv' }
+  } catch { return { motivo: 'Mouv dio tasa, pero no se pudo leer el ajuste configurado' } }
+}
+
+async function pedirBaseConRespaldo(): Promise<BaseTasa | { motivo: string; crudo?: string }> {
+  const f = await pedirBase()
+  if ('referencia' in f) return f
+  const m = await pedirBaseMouv()
+  if (!m) return f
+  if ('referencia' in m) {
+    console.warn('[otc-mesa] Finity no dio tasa; se cotiza con Mouv:', f.motivo)
+    return m
+  }
+  // Los dos motivos, para que la mesa sepa qué arreglar en cada uno.
+  return { motivo: `Finity: ${f.motivo} · Mouv: ${m.motivo}`, crudo: [f.crudo, m.crudo].filter(Boolean).join(' · ') || undefined }
+}
+
 async function baseTasa(): Promise<{ base: BaseTasa | null; motivo?: string; crudo?: string; deRespaldo?: boolean }> {
   if (ultimaBase && Date.now() - ultimaBase.at < BASE_FRESCA_MS) return { base: ultimaBase }
-  if (!pidiendoBase) pidiendoBase = pedirBase().finally(() => { pidiendoBase = null })
+  if (!pidiendoBase) pidiendoBase = pedirBaseConRespaldo().finally(() => { pidiendoBase = null })
   const r = await pidiendoBase
   if ('referencia' in r) { ultimaBase = r; return { base: r } }
   if (ultimaBase && Date.now() - ultimaBase.at < BASE_RESPALDO_MS) {
@@ -443,18 +474,23 @@ async function tasaUsdCop(userId?: string, side: string = 'vende_usdt'): Promise
   // USDT = COP ÷ tasa: la tasa tiene que SUBIR. Antes se bajaba en los dos
   // casos y en la compra el cliente se llevaba el margen (y los puntos).
   if (side === 'compra_usdt') {
+    // Mouv por API solo compra USDT: su precio es el de venta del cliente.
+    // Venderle USDT al cliente a ese precio sería vender por debajo del costo.
+    if (base.fuente === 'mouv') {
+      return { referencia: null, rate: null, margenPct, ajusteCop: 0, fuente: 'mouv', motivo: 'Finity no dio tasa y Mouv solo cotiza la venta de USDT' }
+    }
     const ref = base.bruta + base.ajusteCop
-    return { referencia: ref, rate: ref * (1 + margenPct / 100), margenPct, ajusteCop: base.ajusteCop, fuente: 'finity' }
+    return { referencia: ref, rate: ref * (1 + margenPct / 100), margenPct, ajusteCop: base.ajusteCop, fuente: base.fuente }
   }
   const ref = base.referencia
-  return { referencia: ref, rate: ref * (1 - margenPct / 100), margenPct, ajusteCop: base.ajusteCop, fuente: 'finity' }
+  return { referencia: ref, rate: ref * (1 - margenPct / 100), margenPct, ajusteCop: base.ajusteCop, fuente: base.fuente }
 }
 
 // Como quedo armada la tasa, en una linea legible. Sin columnas nuevas: el
 // expediente tiene que poder decir contra que referencia y con que margen se
 // cotizo, no solo el numero final.
 function trazaTasa(c: Cotizacion, side: string): string {
-  return `finity ${c.referencia?.toLocaleString('es-CO', { maximumFractionDigits: 2 })} ${side === 'compra_usdt' ? 'más' : 'menos'} ${pct(c.margenPct)}`
+  return `${c.fuente} ${c.referencia?.toLocaleString('es-CO', { maximumFractionDigits: 2 })} ${side === 'compra_usdt' ? 'más' : 'menos'} ${pct(c.margenPct)}`
 }
 
 // El margen en formato colombiano ("0,5 %"), que es como lo lee el cliente.

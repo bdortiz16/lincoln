@@ -72,8 +72,9 @@ const esCop = (m: unknown) => /^COP/i.test(String(m ?? ''))
 const fmt = (n: number) => n.toLocaleString('es-CO', { maximumFractionDigits: 0 })
 
 // "finity 4.123,45 menos 0.5%" → 4123.45 (lo escribe otc-mesa con es-CO).
+// Desde el 29 dic la referencia también puede ser de Mouv (respaldo).
 export function referenciaDe(fuente: unknown): number | null {
-  const m = /finity\s+([\d.,]+)/i.exec(String(fuente ?? ''))
+  const m = /(?:finity|mouv)\s+([\d.,]+)/i.exec(String(fuente ?? ''))
   if (!m) return null
   const n = Number(m[1].replace(/\./g, '').replace(',', '.'))
   return Number.isFinite(n) && n > 0 ? n : null
