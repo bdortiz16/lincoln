@@ -34,6 +34,7 @@ import { abiertaSinGoogleNiApple, MSG_SOLO_GOOGLE_APPLE } from '../_shared/ingre
 import { nombreCuenta } from '../_shared/nombre-cuenta.ts'
 import { traeSecretoDeLaBase } from '../_shared/webhook-auth.ts'
 import { reclamarCandado, soltarCandado } from '../_shared/candado.ts'
+import { tasaCoinsenda } from '../_shared/coinsenda-tasa.ts'
 import { tasaMouv } from '../_shared/mouv-swap.ts'
 import { depositosUsdt, emparejarDeposito, esDireccionTron } from '../_shared/tron-depositos.ts'
 
@@ -370,7 +371,7 @@ async function anotarPuntoTasa(bruta: number) {
 //     minutos. Más vieja que eso no: es un precio contra el que se cierra.
 // Es memoria de la instancia: alcanza para los tropiezos, no reemplaza al
 // proveedor.
-type BaseTasa = { referencia: number; bruta: number; ajusteCop: number; at: number; fuente: 'finity' | 'mouv' }
+type BaseTasa = { referencia: number; bruta: number; ajusteCop: number; at: number; fuente: 'finity' | 'mouv' | 'coinsenda'; compra?: number }
 let ultimaBase: BaseTasa | null = null
 let pidiendoBase: Promise<BaseTasa | { motivo: string; crudo?: string }> | null = null
 const BASE_FRESCA_MS = 15_000
@@ -440,17 +441,34 @@ async function pedirBaseMouv(): Promise<BaseTasa | { motivo: string; crudo?: str
   } catch { return { motivo: 'Mouv dio tasa, pero no se pudo leer el ajuste configurado' } }
 }
 
+// Coinsenda publica venta y compra sin pedir llave (_shared/coinsenda-tasa.ts).
+// Su precio ya trae su propio margen, así que no se le restan puntos; el
+// porcentaje de la mesa sí se aplica, como siempre.
+async function pedirBaseCoinsenda(): Promise<BaseTasa | { motivo: string; crudo?: string }> {
+  const c = await tasaCoinsenda()
+  return 'venta' in c
+    ? { referencia: c.venta, bruta: c.venta, compra: c.compra, ajusteCop: 0, at: Date.now(), fuente: 'coinsenda' }
+    : c
+}
+
 async function pedirBaseConRespaldo(): Promise<BaseTasa | { motivo: string; crudo?: string }> {
   const f = await pedirBase()
   if ('referencia' in f) return f
-  const m = await pedirBaseMouv()
-  if (!m) return f
-  if ('referencia' in m) {
-    console.warn('[otc-mesa] Finity no dio tasa; se cotiza con Mouv:', f.motivo)
-    return m
+  // Los dos a la vez: Finity pudo gastar 15 s y la pantalla espera 25.
+  const [m, c] = await Promise.all([pedirBaseMouv(), pedirBaseCoinsenda()])
+  const conTasa = m && 'referencia' in m ? m : 'referencia' in c ? c : null
+  if (conTasa) {
+    // A Mouv le falta la compra de USDT: ese lado lo pone Coinsenda.
+    if (conTasa.fuente === 'mouv' && 'referencia' in c) conTasa.compra = c.compra
+    console.warn(`[otc-mesa] Finity no dio tasa; se cotiza con ${conTasa.fuente}:`, f.motivo)
+    return conTasa
   }
-  // Los dos motivos, para que la mesa sepa qué arreglar en cada uno.
-  return { motivo: `Finity: ${f.motivo} · Mouv: ${m.motivo}`, crudo: [f.crudo, m.crudo].filter(Boolean).join(' · ') || undefined }
+  // Todos los motivos, para que la mesa sepa qué arreglar en cada uno.
+  const fallos = [['Finity', f], ['Mouv', m], ['Coinsenda', c]] as [string, { motivo: string; crudo?: string } | null][]
+  return {
+    motivo: fallos.filter(([, x]) => x).map(([n, x]) => `${n}: ${x!.motivo}`).join(' · '),
+    crudo: fallos.map(([, x]) => x?.crudo).filter(Boolean).join(' · ') || undefined,
+  }
 }
 
 async function baseTasa(): Promise<{ base: BaseTasa | null; motivo?: string; crudo?: string; deRespaldo?: boolean }> {
@@ -474,10 +492,11 @@ async function tasaUsdCop(userId?: string, side: string = 'vende_usdt'): Promise
   // USDT = COP ÷ tasa: la tasa tiene que SUBIR. Antes se bajaba en los dos
   // casos y en la compra el cliente se llevaba el margen (y los puntos).
   if (side === 'compra_usdt') {
-    // Mouv por API solo compra USDT: su precio es el de venta del cliente.
-    // Venderle USDT al cliente a ese precio sería vender por debajo del costo.
-    if (base.fuente === 'mouv') {
-      return { referencia: null, rate: null, margenPct, ajusteCop: 0, fuente: 'mouv', motivo: 'Finity no dio tasa y Mouv solo cotiza la venta de USDT' }
+    // Con respaldo, la compra tiene su propio precio (Coinsenda). La de venta
+    // no sirve: sería venderle USDT al cliente por debajo del costo.
+    if (base.fuente !== 'finity') {
+      if (!base.compra) return { referencia: null, rate: null, margenPct, ajusteCop: 0, fuente: base.fuente, motivo: 'Finity no dio tasa y el respaldo no tiene precio de compra de USDT' }
+      return { referencia: base.compra, rate: base.compra * (1 + margenPct / 100), margenPct, ajusteCop: 0, fuente: 'coinsenda' }
     }
     const ref = base.bruta + base.ajusteCop
     return { referencia: ref, rate: ref * (1 + margenPct / 100), margenPct, ajusteCop: base.ajusteCop, fuente: base.fuente }
