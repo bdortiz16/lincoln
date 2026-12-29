@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import ReactDOM from 'react-dom/client';
 import './index.css';
 import App from './App';
@@ -6,23 +6,44 @@ import { ExchangeRateProvider } from './context/ExchangeRateContext';
 import { SystemConfigProvider } from './context/SystemConfigContext';
 import { DatabaseProvider } from './context/DatabaseContext';
 import { ThemeProvider } from './context/ThemeContext';
-import { PersonasAdminApp } from './components/AdminPersonas/PersonasAdminApp';
-import { AdminEmpresasApp } from './components/AdminEmpresasApp';
+import { lazyNamed } from './lib/lazyRetry';
+import { panelDeLaDireccion } from './lib/rutaPanel';
+import { registrarSW } from './components/pushLincoin';
+import { AvisoVersionNueva } from './components/AvisoVersionNueva';
+
+// Service worker: lo único que hace es recibir notificaciones push con la app
+// cerrada. No cachea nada a propósito — ver public/sw.js.
+registrarSW();
+
+// Los paneles de admin se descargan solo en sus rutas: un cliente no los baja.
+const PersonasAdminApp = lazyNamed(() => import('./components/AdminPersonas/PersonasAdminApp'), 'PersonasAdminApp');
+const AdminEmpresasApp = lazyNamed(() => import('./components/AdminEmpresasApp'), 'AdminEmpresasApp');
 
 // Hidden admin URL: /admin-personas — runs in TOTAL isolation,
 // no Empresas providers, no Empresas auth.
-const isPersonasAdminRoute =
-  typeof window !== 'undefined' &&
-  window.location.pathname.startsWith('/admin-personas');
+// En admin.lincoin.me la dirección decide igual (lib/rutaPanel.ts).
+// En lincoin.me el panel no existe: solo abre en admin.lincoin.me
+// (lib/rutaPanel.ts, 14 dic).
+const panelActual = typeof window !== 'undefined' ? panelDeLaDireccion() : null;
+const isPersonasAdminRoute = panelActual === 'personas';
 
 // /admin-empresas (y /admin): panel admin de la app con SU PROPIO login,
 // aislado del routing de la app de clientes (evita los bugs de ingreso
 // por redirecciones de rol/splash). OJO: chequear DESPUÉS de personas —
 // '/admin-personas' también empieza por '/admin'.
-const isEmpresasAdminRoute =
+const isEmpresasAdminRoute = panelActual === 'empresas';
+
+// /colaboradores: el mismo panel aislado, con la entrada del equipo interno
+// (correo que asignó el dueño + 2FA obligatorio). Las secciones las decide el
+// servidor según las funciones de cada colaborador.
+const isColaboradoresRoute = panelActual === 'colaboradores';
+
+// /desbloquear: la página del enlace del correo de bloqueo. Va sola, sin
+// providers ni sesión: quien está bloqueado justamente no puede entrar.
+const DesbloquearCuenta = lazyNamed(() => import('./components/DesbloquearCuenta'), 'DesbloquearCuenta');
+const isDesbloquearRoute =
   typeof window !== 'undefined' &&
-  !isPersonasAdminRoute &&
-  (window.location.pathname === '/admin-empresas' || window.location.pathname === '/admin');
+  /^\/desbloquear\/?$/.test(window.location.pathname);
 
 class ErrorBoundary extends React.Component<
   { children: React.ReactNode },
@@ -66,10 +87,13 @@ const root = ReactDOM.createRoot(rootElement);
 root.render(
   <React.StrictMode>
     <ErrorBoundary>
-      {isPersonasAdminRoute ? (
+      <Suspense fallback={<div style={{ minHeight: '100vh', background: '#070808' }} />}>
+      {isDesbloquearRoute ? (
+        <DesbloquearCuenta />
+      ) : isPersonasAdminRoute ? (
         // 🔒 Admin Personas: independiente, sin providers de Empresas
         <PersonasAdminApp />
-      ) : isEmpresasAdminRoute ? (
+      ) : isEmpresasAdminRoute || isColaboradoresRoute ? (
         // 🏢🔒 Admin Empresas: login propio + AdminDashboard, sin pasar
         // por la landing ni el routing por roles de App.tsx
         <AdminEmpresasApp />
@@ -85,6 +109,9 @@ root.render(
           </SystemConfigProvider>
         </ThemeProvider>
       )}
+      </Suspense>
+      {/* Si se publicó una versión nueva con la pestaña abierta, se avisa. */}
+      <AvisoVersionNueva />
     </ErrorBoundary>
   </React.StrictMode>
 );

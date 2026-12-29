@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { supabasePersonas } from '../../lib/supabaseClient';
+import { sesionSinGoogleNiApple, MSG_SOLO_GOOGLE_APPLE } from '../../lib/ingreso';
 import { PersonasAdminLogin } from './PersonasAdminLogin';
 import { PersonasAdminDashboard } from './PersonasAdminDashboard';
 import { fetchCurrentAdminProfile, type AdminProfile } from './lib/adminAuth';
@@ -19,6 +20,7 @@ import { ToastProvider } from './lib/toast';
 export const PersonasAdminApp: React.FC = () => {
     const [state, setState] = useState<'login' | 'verifying' | 'authed'>('login');
     const [profile, setProfile] = useState<AdminProfile | null>(null);
+    const [aviso, setAviso] = useState<string | null>(null);
 
     // Verifica si ya hay sesión + rol válido
     useEffect(() => {
@@ -27,6 +29,13 @@ export const PersonasAdminApp: React.FC = () => {
             const { data: { session } } = await supabasePersonas.auth.getSession();
             if (cancelled) return;
             if (!session?.user) return; // se queda en 'login'
+            // Solo Google o Apple (22 dic): una sesión abierta con contraseña
+            // (de antes del cambio) se cierra y se dice por qué.
+            if (sesionSinGoogleNiApple(session.access_token)) {
+                await supabasePersonas.auth.signOut();
+                if (!cancelled) setAviso(MSG_SOLO_GOOGLE_APPLE);
+                return;
+            }
 
             setState('verifying');
             const p = await fetchCurrentAdminProfile();
@@ -81,5 +90,5 @@ export const PersonasAdminApp: React.FC = () => {
         );
     }
 
-    return <PersonasAdminLogin onLoginSuccess={handleLoginSuccess} />;
+    return <PersonasAdminLogin onLoginSuccess={handleLoginSuccess} aviso={aviso} />;
 };
