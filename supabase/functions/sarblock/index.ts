@@ -1579,12 +1579,15 @@ Deno.serve(async (req) => {
       // 2026-11-05). Espera creciente (5, 10, 20… min, tope 6 h) para no
       // martillar a Sarblock, y desde el octavo intento queda para
       // Cumplimiento. Un error de Sarblock no cobra el crédito.
+      // También las que fallaron por el cupo antes de existir la marca
+      // porLimite (su detalle trae el error de Sarblock).
+      const porLimiteF = (f: any) => f?.estado === 'error' && (f.porLimite === true || /RATE_LIMIT/i.test(String(f.detalle ?? '')))
       const errorVencido = (f: any) => {
         // 'expirado': ver lanzar (lo dejaba TusDatos sobre una de Sarblock).
         if (f?.estado === 'expirado' && f?.proveedor === 'sarblock') return true
         if (f?.estado !== 'error') return false
         // Falló por el cupo de Sarblock (429): se reintenta a los 30 s.
-        if (f.porLimite === true) return Date.now() - (Date.parse(f.at) || 0) >= 30_000
+        if (porLimiteF(f)) return Date.now() - (Date.parse(f.at) || 0) >= 30_000
         const n = Number(f.intentos ?? 1)
         if (n >= 8) return false
         const espera = Math.min(5 * 60_000 * 2 ** (n - 1), 6 * 3600_000)
@@ -1610,7 +1613,7 @@ Deno.serve(async (req) => {
       // se lanza igual (máximo 2 por vuelta). Lo demás (errores, renombres,
       // fichas viejas) sí espera.
       const lista = pausado
-        ? faltan.filter(x => { const f = fichaDe(x); return !f || f.estado === 'archivado' || f.porLimite === true }).slice(0, 2)
+        ? faltan.filter(x => { const f = fichaDe(x); return !f || f.estado === 'archivado' || porLimiteF(f) }).slice(0, 2)
         : faltan.slice(0, limite)
       if (pausado && !lista.length) return json({ ok: true, omitido: 'pausa por el cupo de Sarblock', pausado: true })
       let lanzados = 0, tope = false
