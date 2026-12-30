@@ -1541,8 +1541,10 @@ Deno.serve(async (req) => {
       { const no = await sobreCuenta(req, yo, uid); if (no) return no }
       const c = await leerConfig()
       if (!c.activo || !enLaPrueba(c, uid)) return json({ ok: true, omitido: 'Sarblock no está activo para esta cuenta', pendientes: 0 })
-      // Lo lanza un sondeo automático: en pausa espera a la próxima vuelta.
-      if (await enPausa()) return json({ ok: true, omitido: 'pausa por el cupo de Sarblock', pausado: true })
+      // Lo lanza un sondeo automático: en pausa espera a la próxima vuelta,
+      // SALVO los beneficiarios recién inscritos (sin ficha), que se lanzan
+      // igual (ver «soloNuevos» abajo).
+      const pausado = await enPausa()
       const raw = await leerRaw(uid)
       const fichas = raw?.tusdatos?.beneficiarios ?? {}
       const contactos: any[] = Array.isArray(raw?.mouvContacts) ? raw.mouvContacts : []
@@ -1591,13 +1593,25 @@ Deno.serve(async (req) => {
       // se retoma (del padrón, sin costo, si sigue vigente).
       const faltan = contactos.filter(x => x?.accountKind !== 'wallet' && soloDigitos(x?.docNumber)
         && (!fichaDe(x) || fichaDe(x).estado === 'archivado' || errorVencido(fichaDe(x)) || renombrado(x) || tusdatosPorActualizar(fichaDe(x))))
+      // 30 dic: el barrido de fuentes faltantes chocaba con el 429 cada ~5 min
+      // y las pausas se encadenaban. Como esta acción se saltaba entera en
+      // pausa, el beneficiario recién inscrito se quedaba sin consulta hasta
+      // 20 min (caso Erika Valencia, BORA): los envíos rebotaban con
+      // «verificando» y parecía que no estuviera inscrito. El cupo en pausa
+      // es para lo que pide una persona, y un beneficiario nuevo es eso:
+      // se lanza igual (máximo 2 por vuelta). Lo demás (errores, renombres,
+      // fichas viejas) sí espera.
+      const lista = pausado
+        ? faltan.filter(x => { const f = fichaDe(x); return !f || f.estado === 'archivado' }).slice(0, 2)
+        : faltan.slice(0, limite)
+      if (pausado && !lista.length) return json({ ok: true, omitido: 'pausa por el cupo de Sarblock', pausado: true })
       let lanzados = 0, tope = false
-      for (const x of faltan.slice(0, limite)) {
+      for (const x of lista) {
         const r: any = await lanzar(uid, { documento: String(x.docNumber), tipoDocumento: String(x.docType ?? 'CC'), nombre: x.name }, c, yo.esAdmin)
         if (r.tope) { tope = true; break }
         if (r.ok && !r.yaExistia) lanzados++
       }
-      return json({ ok: true, lanzados, pendientes: Math.max(0, faltan.length - limite), ...(tope ? { tope: true } : {}) })
+      return json({ ok: true, lanzados, pendientes: Math.max(0, faltan.length - lista.length), ...(tope ? { tope: true } : {}), ...(pausado ? { pausado: true } : {}) })
     }
 
     if (accion === 'recoger_pendientes') {
