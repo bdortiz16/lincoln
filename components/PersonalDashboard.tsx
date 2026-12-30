@@ -1559,6 +1559,10 @@ export const PersonalDashboard: React.FC<PersonalDashboardProps> = ({ onLogout }
           : (Array.isArray(cuAny?.mouvContacts) ? cuAny.mouvContacts : []);
       const pending = bankList.filter((c: any) => c?.accountKind !== 'wallet' && (c.country ?? 'Colombia') === 'Colombia' && c.destKind !== 'breb' && c.status === 'en_proceso');
       if (pending.length === 0) return;
+      // Sin Cuenta 2 (cuenta2Activa = false: Finity terminó el contrato, 29
+      // dic) no hay quién apruebe esas cuentas: consultarlo cada minuto solo
+      // daba 403 y reescribía la lista de beneficiarios para nada.
+      if ((config as any)?.cuenta2Activa === false) return;
       if (Date.now() - achContactSyncAtRef.current < 60000) return;
       achContactSyncAtRef.current = Date.now();
       const uid = currentUser.id;

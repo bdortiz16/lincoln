@@ -487,6 +487,13 @@ export const ContactsSection: React.FC<{
     // enviar y, si no corresponde, el envío se rechaza y el saldo vuelve. Antes
     // quedaba sin poder recibir por ninguna (pedido del dueño, 2026-11-05).
     // La 1 está encendida salvo que la config diga achCuenta1 = false.
+    // Cuenta 2 apagada (cuenta2Activa = false): Finity terminó el contrato
+    // (29 dic). Sin ella no se inscribe nada allá ni corre la sincronización
+    // con su lista. Esa sincronización quedaba dando vueltas cada 15 s por
+    // las cuentas que ya nunca iban a salir de «en proceso», y al reescribir
+    // la lista de beneficiarios pisaba al que se acababa de inscribir: el
+    // beneficiario aparecía, desaparecía y había que inscribirlo otra vez.
+    const c2Activa = (sysConfig as any)?.cuenta2Activa !== false;
     const cuentasAchSinValidacion = conCuentasAchExtra
         ? [1, 3, 4].filter(n => n === 1 ? (sysConfig as any)?.achCuenta1 !== false : (sysConfig as any)?.[`cuenta${n}`]?.ach === true)
         : [];
@@ -1328,7 +1335,7 @@ export const ContactsSection: React.FC<{
         let status: ContactStatus = isColombiaAch ? 'en_proceso' : 'aprobada';
         let lastError: string | null = null;
         let regHttp: number | null = null;
-        if (isColombiaAch) {
+        if (isColombiaAch && c2Activa) {
             try {
                 const rr = await callFinity('create_external_account', currentUser.id, {
                     data: buildMouvAccountBody({ ...f, name: f.name.trim(), docNumber: limpiarDoc(f.docNumber, f.docType), accountNumber: f.accountNumber.trim() }),
@@ -1381,8 +1388,8 @@ export const ContactsSection: React.FC<{
         setFormOpen(false);
         setForm({ ...emptyForm });
         if (!okB) { setNotice({ ok: false, text: '⚠ El contacto NO quedó guardado en el servidor (sesión vencida o permisos de la base). Cierra sesión, vuelve a entrar e inscríbelo otra vez. Si persiste, avísale al administrador.' }); return; }
-        setNotice(status === 'aprobada'
-            ? { ok: true, text: `✅ Contacto inscrito (${contact.name}). Ya puedes transferirle.` }
+        setNotice(status === 'aprobada' || (!c2Activa && enviableSinValidar(contact, status))
+            ? { ok: true, text: `✅ Contacto inscrito (${contact.name}). Ya puedes transferirle${!c2Activa && status !== 'aprobada' ? ` por ${txtCuentasSinValidar}` : ''}.` }
             : { ok: true, text: `✅ Cuenta inscrita (${contact.name}) — quedó EN VALIDACIÓN con el banco. Te avisaremos por correo cuando quede aprobada; suele tardar poco.` });
     };
 
@@ -1399,7 +1406,7 @@ export const ContactsSection: React.FC<{
     // vieja de 'syncing' y podía lanzar dos sincronizaciones a la vez.
     const syncEnCurso = useRef(false);
     const syncStatuses = async (silent = false) => {
-        if (!currentUser?.id || syncEnCurso.current) return;
+        if (!currentUser?.id || syncEnCurso.current || !c2Activa) return;
         const targets = bankContacts.filter(isFinityAch);
         if (targets.length === 0) return;
         syncEnCurso.current = true;
@@ -1544,7 +1551,7 @@ export const ContactsSection: React.FC<{
     // pasaba una sola vez al entrar y, si la verificación no "corría" para la
     // cuenta, nunca más: había que recargar la página para ver el cambio.
     // Se detiene solo cuando ya no queda nada pendiente, o a los 10 minutos.
-    const hayEnProceso = bankContacts.some(c => c.status === 'en_proceso')
+    const hayEnProceso = (c2Activa && bankContacts.some(c => c.status === 'en_proceso'))
         || Object.values(amlBenef).some((k: any) => String(k?.estado ?? '') === 'procesando')
         || bankContacts.some(c => { const d = String(c.docNumber ?? '').replace(/\D/g, ''); return d && !fichaAml(d); });
     useEffect(() => {
