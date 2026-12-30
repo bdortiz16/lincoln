@@ -468,7 +468,10 @@ async function lanzar(uid: string, d: { documento: string; tipoDocumento: string
     // mismo check de esta mañana. Se le agrega el momento.
     const clave = claveIdempotencia(uid, doc, new Date(), d.tipoDocumento)
     const idem = forzada ? `${clave}-f${Date.now().toString(36)}` : clave
-    const r = await cliente().crearCheck({ purpose: 'beneficiary', subject: sujeto, idempotencia: idem, callbackUrl: callbackUrl(), minJudicialScore: MIN_JUDICIAL_SCORE })
+    // 30 dic: con el cupo lleno, el lanzamiento chocaba con el 429 y la ficha
+    // quedaba en error («sin resultado») 5 min. conCupo espera hasta 10 s y
+    // reintenta una vez, como lo que pide una persona.
+    const r = await conCupo(() => cliente().crearCheck({ purpose: 'beneficiary', subject: sujeto, idempotencia: idem, callbackUrl: callbackUrl(), minJudicialScore: MIN_JUDICIAL_SCORE }))
     await guardarFicha(uid, doc, conDecision({ ...fichaLanzada({ documento: doc, tipoDocumento: d.tipoDocumento, nombre: d.nombre, checkId: r.id }) }, previa))
     await archivarLaConDv()
     await auditar('sarblock.lanzado', { userId: uid, documento: doc, checkId: r.id })
@@ -487,8 +490,11 @@ async function lanzar(uid: string, d: { documento: string; tipoDocumento: string
     // frenando en mouv-proxy, y el siguiente barrido la puede relanzar.
     // Se cuentan los intentos: verificar_pendientes la relanza con espera
     // creciente, y desde el octavo la pantalla dice "en revisión".
-    const intentos = (previa?.estado === 'error' ? Number(previa.intentos ?? 0) : 0) + 1
-    await guardarFicha(uid, doc, conDecision({ proveedor: 'sarblock', documento: doc, tipoDocumento: d.tipoDocumento, estado: 'error', nombreInscrito: d.nombre, detalle: motivo.slice(0, 300), intentos, at: new Date().toISOString() }, previa))
+    // Un 429 no es culpa del beneficiario: no cuenta como intento y se
+    // relanza a los 30 s (ver errorVencido en verificar_pendientes).
+    const limite = esLimite(e)
+    const intentos = (previa?.estado === 'error' ? Number(previa.intentos ?? 0) : 0) + (limite ? 0 : 1)
+    await guardarFicha(uid, doc, conDecision({ proveedor: 'sarblock', documento: doc, tipoDocumento: d.tipoDocumento, estado: 'error', nombreInscrito: d.nombre, detalle: motivo.slice(0, 300), intentos, ...(limite ? { porLimite: true } : {}), at: new Date().toISOString() }, previa))
     await auditar('sarblock.lanzamiento_fallido', { userId: uid, documento: doc, motivo: motivo.slice(0, 300) })
     return { ok: false, motivo }
   }
@@ -1577,6 +1583,8 @@ Deno.serve(async (req) => {
         // 'expirado': ver lanzar (lo dejaba TusDatos sobre una de Sarblock).
         if (f?.estado === 'expirado' && f?.proveedor === 'sarblock') return true
         if (f?.estado !== 'error') return false
+        // Falló por el cupo de Sarblock (429): se reintenta a los 30 s.
+        if (f.porLimite === true) return Date.now() - (Date.parse(f.at) || 0) >= 30_000
         const n = Number(f.intentos ?? 1)
         if (n >= 8) return false
         const espera = Math.min(5 * 60_000 * 2 ** (n - 1), 6 * 3600_000)
@@ -1602,7 +1610,7 @@ Deno.serve(async (req) => {
       // se lanza igual (máximo 2 por vuelta). Lo demás (errores, renombres,
       // fichas viejas) sí espera.
       const lista = pausado
-        ? faltan.filter(x => { const f = fichaDe(x); return !f || f.estado === 'archivado' }).slice(0, 2)
+        ? faltan.filter(x => { const f = fichaDe(x); return !f || f.estado === 'archivado' || f.porLimite === true }).slice(0, 2)
         : faltan.slice(0, limite)
       if (pausado && !lista.length) return json({ ok: true, omitido: 'pausa por el cupo de Sarblock', pausado: true })
       let lanzados = 0, tope = false
